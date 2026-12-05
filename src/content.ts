@@ -1,4 +1,9 @@
-export type Theme = 'animals' | 'fruit' | 'colors';
+export const THEMES = {
+  animals: '动物', fruit: '水果', colors: '颜色', food: '食物与饮品',
+  body: '身体', clothes: '衣物', school: '学校用品', home: '家居',
+  transport: '交通', nature: '自然', numbers: '数字', actions: '常用动作',
+} as const;
+export type Theme = keyof typeof THEMES;
 
 export interface Word {
   id: string;
@@ -17,7 +22,9 @@ export interface Level {
   title: string;
   theme: Theme;
   wordIds: string[];
-  waves: number;
+  rows: 3 | 5;
+  totalZombies: number;
+  spawnInterval: number;
 }
 
 // Broad American IPA. The /r/ sound is consistently written /ɹ/; American
@@ -54,6 +61,96 @@ const ENTRIES: Array<[string, string, string, Theme]> = [
   ['brown', '棕色', '/bɹaʊn/', 'colors'],
   ['black', '黑色', '/blæk/', 'colors'],
   ['white', '白色', '/waɪt/', 'colors'],
+  ['bread', '面包', '/bɹɛd/', 'food'],
+  ['rice', '米饭', '/ɹaɪs/', 'food'],
+  ['egg', '鸡蛋', '/ɛɡ/', 'food'],
+  ['milk', '牛奶', '/mɪlk/', 'food'],
+  ['water', '水', '/ˈwɔtɚ/', 'food'],
+  ['juice', '果汁', '/dʒus/', 'food'],
+  ['cake', '蛋糕', '/keɪk/', 'food'],
+  ['cheese', '奶酪', '/tʃiz/', 'food'],
+  ['soup', '汤', '/sup/', 'food'],
+  ['noodles', '面条', '/ˈnudəlz/', 'food'],
+  ['head', '头', '/hɛd/', 'body'],
+  ['eye', '眼睛', '/aɪ/', 'body'],
+  ['ear', '耳朵', '/ɪɹ/', 'body'],
+  ['nose', '鼻子', '/noʊz/', 'body'],
+  ['mouth', '嘴巴', '/maʊθ/', 'body'],
+  ['hand', '手', '/hænd/', 'body'],
+  ['arm', '手臂', '/ɑɹm/', 'body'],
+  ['leg', '腿', '/lɛɡ/', 'body'],
+  ['foot', '脚', '/fʊt/', 'body'],
+  ['hair', '头发', '/hɛɹ/', 'body'],
+  ['shirt', '衬衫', '/ʃɝt/', 'clothes'],
+  ['coat', '外套', '/koʊt/', 'clothes'],
+  ['dress', '连衣裙', '/dɹɛs/', 'clothes'],
+  ['skirt', '短裙', '/skɝt/', 'clothes'],
+  ['hat', '帽子', '/hæt/', 'clothes'],
+  ['shoe', '鞋子', '/ʃu/', 'clothes'],
+  ['sock', '袜子', '/sɑk/', 'clothes'],
+  ['pants', '长裤', '/pænts/', 'clothes'],
+  ['sweater', '毛衣', '/ˈswɛtɚ/', 'clothes'],
+  ['glove', '手套', '/ɡlʌv/', 'clothes'],
+  ['book', '书', '/bʊk/', 'school'],
+  ['pen', '钢笔', '/pɛn/', 'school'],
+  ['pencil', '铅笔', '/ˈpɛnsəl/', 'school'],
+  ['bag', '书包', '/bæɡ/', 'school'],
+  ['desk', '书桌', '/dɛsk/', 'school'],
+  ['chair', '椅子', '/tʃɛɹ/', 'school'],
+  ['ruler', '尺子', '/ˈɹulɚ/', 'school'],
+  ['glue', '胶水', '/ɡlu/', 'school'],
+  ['paper', '纸', '/ˈpeɪpɚ/', 'school'],
+  ['crayon', '蜡笔', '/ˈkɹeɪɑn/', 'school'],
+  ['bed', '床', '/bɛd/', 'home'],
+  ['door', '门', '/dɔɹ/', 'home'],
+  ['window', '窗户', '/ˈwɪndoʊ/', 'home'],
+  ['table', '桌子', '/ˈteɪbəl/', 'home'],
+  ['lamp', '台灯', '/læmp/', 'home'],
+  ['sofa', '沙发', '/ˈsoʊfə/', 'home'],
+  ['clock', '时钟', '/klɑk/', 'home'],
+  ['cup', '杯子', '/kʌp/', 'home'],
+  ['key', '钥匙', '/ki/', 'home'],
+  ['phone', '电话', '/foʊn/', 'home'],
+  ['car', '小汽车', '/kɑɹ/', 'transport'],
+  ['bus', '公共汽车', '/bʌs/', 'transport'],
+  ['bike', '自行车', '/baɪk/', 'transport'],
+  ['train', '火车', '/tɹeɪn/', 'transport'],
+  ['plane', '飞机', '/pleɪn/', 'transport'],
+  ['boat', '小船', '/boʊt/', 'transport'],
+  ['ship', '轮船', '/ʃɪp/', 'transport'],
+  ['truck', '卡车', '/tɹʌk/', 'transport'],
+  ['taxi', '出租车', '/ˈtæksi/', 'transport'],
+  ['van', '厢式货车', '/væn/', 'transport'],
+  ['sun', '太阳', '/sʌn/', 'nature'],
+  ['moon', '月亮', '/mun/', 'nature'],
+  ['star', '星星', '/stɑɹ/', 'nature'],
+  ['cloud', '云', '/klaʊd/', 'nature'],
+  ['rain', '雨', '/ɹeɪn/', 'nature'],
+  ['snow', '雪', '/snoʊ/', 'nature'],
+  ['tree', '树', '/tɹi/', 'nature'],
+  ['flower', '花', '/ˈflaʊɚ/', 'nature'],
+  ['leaf', '树叶', '/lif/', 'nature'],
+  ['river', '河流', '/ˈɹɪvɚ/', 'nature'],
+  ['one', '一', '/wʌn/', 'numbers'],
+  ['two', '二', '/tu/', 'numbers'],
+  ['three', '三', '/θɹi/', 'numbers'],
+  ['four', '四', '/fɔɹ/', 'numbers'],
+  ['five', '五', '/faɪv/', 'numbers'],
+  ['six', '六', '/sɪks/', 'numbers'],
+  ['seven', '七', '/ˈsɛvən/', 'numbers'],
+  ['eight', '八', '/eɪt/', 'numbers'],
+  ['nine', '九', '/naɪn/', 'numbers'],
+  ['ten', '十', '/tɛn/', 'numbers'],
+  ['eat', '吃', '/it/', 'actions'],
+  ['drink', '喝', '/dɹɪŋk/', 'actions'],
+  ['run', '跑', '/ɹʌn/', 'actions'],
+  ['walk', '走', '/wɔk/', 'actions'],
+  ['jump', '跳', '/dʒʌmp/', 'actions'],
+  ['sit', '坐', '/sɪt/', 'actions'],
+  ['sleep', '睡觉', '/slip/', 'actions'],
+  ['read', '读', '/ɹid/', 'actions'],
+  ['write', '写', '/ɹaɪt/', 'actions'],
+  ['swim', '游泳', '/swɪm/', 'actions'],
 ];
 
 const WAV_WORDS = new Set(['lemon', 'pink', 'orange']);
@@ -70,11 +167,21 @@ export const WORDS: Word[] = ENTRIES.map(([id, chinese, ipa, theme]) => ({
   ipaSource: `https://en.wiktionary.org/wiki/${id}#Pronunciation`,
 }));
 
-export const LEVELS: Level[] = [
-  { id: 1, title: '动物伙伴', theme: 'animals', wordIds: ['cat', 'dog', 'rabbit', 'fish', 'duck'], waves: 4 },
-  { id: 2, title: '更多动物', theme: 'animals', wordIds: ['cow', 'pig', 'sheep', 'horse', 'panda'], waves: 4 },
-  { id: 3, title: '水果篮子', theme: 'fruit', wordIds: ['apple', 'banana', 'pear', 'grape', 'peach'], waves: 5 },
-  { id: 4, title: '更多水果', theme: 'fruit', wordIds: ['mango', 'lemon', 'strawberry', 'watermelon', 'pineapple'], waves: 5 },
-  { id: 5, title: '基础颜色', theme: 'colors', wordIds: ['red', 'blue', 'yellow', 'green', 'pink'], waves: 6 },
-  { id: 6, title: '更多颜色', theme: 'colors', wordIds: ['orange', 'purple', 'brown', 'black', 'white'], waves: 6 },
+const LEVEL_TITLES = [
+  '动物伙伴', '更多动物', '水果篮子', '更多水果', '基础颜色', '更多颜色',
+  '美味食物', '更多食物', '认识身体', '更多身体部位', '穿好衣服', '更多衣物',
+  '我的书包', '更多学习用品', '温暖的家', '家中小物', '出发旅行', '更多交通工具',
+  '天空和天气', '自然花园', '数一数', '再数一数', '动起来', '每天的动作',
 ];
+const ZOMBIE_COUNTS = [8, 10, 12, 14, 16, 18];
+const SPAWN_INTERVALS = [20, 19, 17, 15, 13, 11.5];
+
+export const LEVELS: Level[] = LEVEL_TITLES.map((title, index) => ({
+  id: index + 1,
+  title,
+  theme: WORDS[index * 5].theme,
+  wordIds: WORDS.slice(index * 5, index * 5 + 5).map(word => word.id),
+  rows: index === 0 ? 3 : 5,
+  totalZombies: ZOMBIE_COUNTS[Math.min(index, 5)],
+  spawnInterval: SPAWN_INTERVALS[Math.min(index, 5)],
+}));

@@ -21,3 +21,20 @@
 @keyframes depart{to{opacity:0;transform:translate(-50%,-90%) scale(.6)}}
 .play-header .pause-button,.question-panel .listen-circle{width:48px;min-height:48px;height:48px}
 .filter-tabs button{min-height:48px}
+
+/* V2: five roads keep 48px tiles, with collection controls above the lawn. */
+.board-tiles{grid-template-columns:repeat(var(--cols),1fr);grid-template-rows:repeat(var(--rows),minmax(48px,1fr))}
+.battle-board{min-height:calc(var(--rows)*48px + 8px)}
+.entity.plant,.entity.zombie{height:calc(100% / var(--rows) - 3px);max-height:110px;width:clamp(48px,7vw,90px)}
+.entity.zombie{max-height:100px}.entity.pea{height:15px}
+.sun-entities{position:absolute;inset:0;pointer-events:none;z-index:8}
+.collectible-sun{position:absolute;width:48px;height:48px;padding:0;border:0;background:transparent;transform:translate(-50%,-50%);pointer-events:auto;filter:drop-shadow(0 2px 1px #5a6b36)}
+.collectible-sun img{width:48px;height:48px}.collectible-sun:active{filter:brightness(1.2)}
+.rescue-lanes{position:absolute;inset:0;pointer-events:none;z-index:4}
+.rescue{position:absolute;left:0;transform:translateY(-50%);width:32px;height:32px;opacity:.9}.rescue img{width:100%;height:100%}.rescue.used{opacity:.16;filter:grayscale(1)}
+.ammo-counter{display:flex;flex-direction:column;align-items:center;font-size:10px;color:#49663d;min-width:82px}.ammo-counter strong{font-size:19px;font-variant-numeric:tabular-nums}
+.shovel-card{display:flex;align-items:center;justify-content:center;gap:5px;min-height:48px;background:#e8edda;border:2px solid #bdcda7;border-radius:3px;font-size:12px;font-weight:800}.shovel-card img{width:32px;height:32px}.shovel-card.selected{background:#ffe8b1;border-color:#bb8730}
+.card-cooldown{position:absolute;top:3px;left:3px;background:#f8efcd;color:#69592e;font-size:11px;padding:0 3px}.card-cooldown:empty{display:none}.plant-card.cooling>img{opacity:.45}.plant-slot.can-remove{box-shadow:inset 0 0 0 3px #cf913e}.plant-slot.warned{border-top:2px solid #db8b38;border-bottom:2px solid #db8b38}
+#enemy-warning{color:#a25a28;font-weight:800;letter-spacing:0;font-size:11px}.filter-tabs{flex-wrap:wrap}.mistake-word>img{width:130px;height:130px}.mistake-word h2{font-size:32px}.mistake-word .ipa{font-size:21px}.mistake-word p{margin:4px 0}.icon-button{min-width:48px;min-height:48px}
+@media(min-width:801px){.level-grid{grid-template-columns:repeat(6,minmax(0,1fr))}}
+@media(max-height:680px) and (orientation:landscape){.play-shell{min-height:600px}.play-header{height:58px}.battle-board{min-height:calc(var(--rows)*48px + 8px)}.question-panel{min-height:145px;flex-shrink:0}.plant-tray{gap:5px}.plant-card{min-height:58px}.plant-card>img{height:30px;min-height:25px}.card-cooldown{font-size:10px}.shovel-card{min-height:48px}.board-caption{min-height:23px}.board-bottom{min-height:25px}.mistake-word>img{width:96px;height:96px}.mistake-word h2{font-size:28px}}

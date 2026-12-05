@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { runInNewContext } from 'node:vm';
 import { Battle, PLANT_RULES } from '../../src/battle.ts';
-import { WORDS, LEVELS } from '../../src/content.ts';
+import type { BattleOptions } from '../../src/battle.ts';
+import { WORDS, LEVELS, THEMES } from '../../src/content.ts';
 import type { Word } from '../../src/content.ts';
 import { QuestionDeck, eligibleReviewWords } from '../../src/questions.ts';
 import type { Question } from '../../src/questions.ts';
@@ -52,10 +53,10 @@ export class DocumentStub {
     return this.elements.find(e => e.matches(selector)) ?? null;
   }
   querySelectorAll(selector: string): ElementStub[] { this.counts.queries++; return this.elements.filter(e => selector.split(',').some(s => e.matches(s.trim()))); }
-  createElement(): ElementStub { return new ElementStub(this); }
+  createElement(tagName = 'div'): ElementStub { const element = new ElementStub(this); element.tagName = tagName; return element; }
   addEventListener(type: string, listener: () => void): void { this.listeners.set(type, listener); }
   click(action: string, id?: string): void {
-    const button = id === undefined ? this.actions.get(action) : this.elements.find(e => e.dataset.action === action && e.dataset.id === id);
+    const button = id === undefined ? this.actions.get(action) : this.elements.find(e => !e.removed && e.dataset.action === action && e.dataset.id === id);
     assert.ok(button, `Expected rendered ${action} ${id ?? ''} button`);
     this.app.listeners.get('click')!({ target: button });
   }
@@ -107,7 +108,10 @@ export class ElementStub {
     this.document.counts.queries++;
     return selector === '.health-bar i' ? this.bar : this.children.find(e => e.matches(selector)) ?? null;
   }
-  append(element: ElementStub): void { this.document.write('append'); element.parent = this; this.children.push(element); }
+  append(element: ElementStub): void {
+    this.document.write('append'); element.parent = this; this.children.push(element);
+    this.document.elements.push(element);
+  }
   remove(): void { this.document.write('remove'); this.removed = true; if (this.parent) this.parent.children = this.parent.children.filter(e => e !== this); }
   focus(): void {}
   addEventListener(type: string, listener: (event: { target: ElementStub }) => void): void { this.listeners.set(type, listener); }
@@ -116,10 +120,12 @@ export class ElementStub {
 export class ControlledAudio {
   sfx = true;
   spoken: string[] = [];
+  prepared: string[][] = [];
   unlockGate: Promise<void> | null = null;
+  prepareGate: Promise<void> | null = null;
   private pending: { resolve: (completed: boolean) => void; reject: (error: Error) => void } | null = null;
   async unlock(): Promise<void> { await this.unlockGate; }
-  async prepare(): Promise<void> {}
+  async prepare(words: Word[]): Promise<void> { this.prepared.push(words.map(w => w.id)); await this.prepareGate; }
   effect(): void {}
   say(word: Word): Promise<boolean> {
     this.stop(); this.spoken.push(word.id);
@@ -133,11 +139,14 @@ export class ControlledAudio {
 interface MainState {
   view: string; learnReady: boolean; learnIndex: number; audioPlaying: boolean; questionReady: boolean;
   battle: Battle | null; question: Question | null; progress: Progress;
+  pauseReasons: Set<string>; mistakeDelayDone: boolean; mistakeAudioDone: boolean; lastQuestionAt: number;
+  battleSuspended: boolean; deck: QuestionDeck | null;
 }
 interface MainHarness {
   audio: ControlledAudio;
-  openLevel(id: number): Promise<void>; begin(): void; answer(id: string): Promise<void>;
-  pause(): void; resume(): Promise<void>; frame(now: number): void; drawBattle(): void; home(): void;
+  openLevel(id: number, review?: boolean, slow?: boolean): Promise<void>; begin(): void; answer(id: string): Promise<void>;
+  pause(reason?: string): void; resume(): Promise<void>; frame(now: number): void; drawBattle(): void; home(): void;
+  continueMistake(): void;
   state(): MainState;
 }
 
@@ -145,9 +154,10 @@ const readSource = (name: string) => readFileSync(new URL(`../../src/${name}.ts`
 const strip = (source: string) => stripTypeScriptTypes(source.replace(/^import[^\n]*\n/gm, '').replace(/^export /gm, '').replace('import.meta.env.BASE_URL', "'./'"));
 export const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
 
-export function createHarness(mainSource = readSource('main')) {
+export function createHarness(mainSource = readSource('main'), initialProgress?: Progress, battleSeed?: number) {
   const document = new DocumentStub();
-  const initial = progressModule.freshProgress(); initial.tutorialDone = true;
+  const initial = initialProgress ?? progressModule.freshProgress();
+  if (!initialProgress) initial.tutorialDone = true;
   const saved = new Map([[progressModule.STORAGE_KEY, JSON.stringify(initial)]]);
   const images = { gate: null as Promise<void> | null, calls: [] as string[][] };
   let storageWrites = 0;
@@ -157,9 +167,13 @@ export function createHarness(mainSource = readSource('main')) {
   const timers = new Map<number, { at: number; action: () => void }>();
   const windowListeners = new Map<string, (event: Record<string, unknown>) => void>();
   const window = { innerWidth: 1024, innerHeight: 600, location: { reload: () => {} }, addEventListener: (type: string, callback: (event: Record<string, unknown>) => void) => windowListeners.set(type, callback) };
-  const api = runInNewContext(`${strip(readSource('renderer'))}\n${strip(mainSource)}\n({ audio, openLevel, begin, answer, pause, resume, frame, drawBattle, home,
-    state: () => ({ view, learnReady, learnIndex, audioPlaying, questionReady, battle, question, progress }) })`, {
-    ...progressModule, WORDS, LEVELS, Battle, PLANT_RULES, QuestionDeck, eligibleReviewWords,
+  const HarnessBattle = battleSeed === undefined ? Battle : class extends Battle {
+    constructor(options: BattleOptions) { super({ ...options, seed: battleSeed }); }
+  };
+  const api = runInNewContext(`${strip(readSource('renderer'))}\n${strip(mainSource)}\n({ audio, openLevel, begin, answer, pause, resume, frame, drawBattle, home, continueMistake,
+    state: () => ({ view, learnReady, learnIndex, audioPlaying, questionReady, battle, question, progress,
+      pauseReasons, mistakeDelayDone, mistakeAudioDone, lastQuestionAt, battleSuspended, deck }) })`, {
+    ...progressModule, WORDS, LEVELS, THEMES, Battle: HarnessBattle, PLANT_RULES, QuestionDeck, eligibleReviewWords,
     preloadImages: (urls: string[]) => { images.calls.push(urls); return images.gate ?? Promise.resolve(); },
     AudioBus: ControlledAudio, document, localStorage, HTMLButtonElement: ElementStub, window,
     performance: { now: () => now },
@@ -175,15 +189,22 @@ export function createHarness(mainSource = readSource('main')) {
       const pending = [...raf.values()]; raf.clear(); pending.forEach(callback => callback(now));
     }
   };
-  const prepareBattle = async () => {
-    await api.openLevel(1);
+  const prepareBattle = async (id = 1) => {
+    await api.openLevel(id);
     for (let i = 0; i < 5; i++) { api.audio.finish(); await flush(); document.click('learn-next'); await flush(); }
     assert.equal(api.state().view, 'battle');
   };
-  const startBattle = async () => {
-    await prepareBattle(); api.begin(); api.audio.finish(); await flush();
+  const collectSuns = () => {
+    for (const sun of [...api.state().battle!.state.suns]) document.click('collect-sun', sun.id);
+  };
+  const startBattle = async (id = 1) => {
+    await prepareBattle(id); api.begin();
+    for (let i = 0; i < 70; i++) { frames(1); collectSuns(); }
+    assert.equal(api.state().battle!.state.sun, 100);
+    document.click('plant', '0,0'); frames(1);
+    api.audio.finish(); await flush();
     assert.equal(api.state().questionReady, true);
   };
   const dispatch = (type: string, event: Record<string, unknown> = {}) => windowListeners.get(type)?.(event);
-  return { api, document, saved, localStorage, images, window, dispatch, raf, timers, frames, prepareBattle, startBattle, storageWrites: () => storageWrites };
+  return { api, document, saved, localStorage, images, window, dispatch, raf, timers, frames, prepareBattle, startBattle, collectSuns, storageWrites: () => storageWrites };
 }

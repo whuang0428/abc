@@ -8,6 +8,7 @@ export interface Plant {
   kind: PlantKind;
   hp: number;
   productionElapsed: number;
+  attackCooldown: number;
 }
 
 export interface Zombie {
@@ -19,35 +20,57 @@ export interface Zombie {
   targetId: string | null;
 }
 
-export interface Projectile {
+export interface Projectile { id: string; row: number; x: number }
+export interface Sun {
   id: string;
-  row: number;
+  /** Landing position in the same column/row coordinates as plants. */
   x: number;
+  row: number;
+  age: number;
+  value: number;
+  fallDuration: number;
+  source: 'sky' | 'sunflower';
+}
+export interface Spawn { at: number; row: number }
+export interface BattleOptions {
+  rows: 3 | 5;
+  totalZombies: number;
+  spawnInterval: number;
+  seed?: number;
+  slow?: boolean;
 }
 
 export interface BattleState {
   phase: BattlePhase;
+  rows: 3 | 5;
+  cols: number;
   plants: Plant[];
   zombies: Zombie[];
   projectiles: Projectile[];
+  suns: Sun[];
   sun: number;
-  wave: number;
-  totalWaves: number;
+  ammo: number;
+  cardCooldowns: Record<PlantKind, number>;
+  spawned: number;
+  totalZombies: number;
+  spawnSchedule: readonly Spawn[];
+  /** True until this road's one rescue is consumed. */
+  rescues: boolean[];
+  rescueActivations: number[];
+  nextWarning: { row: number; secondsUntil: number } | null;
   elapsed: number;
-  waveDelay: number;
-  systemSunElapsed: number;
-  /** Number of accepted answer volleys, not individual peas. */
+  /** Accepted answer rewards, independently of actual projectiles fired. */
   shots: number;
+  ammoSpent: number;
   slow: boolean;
 }
 
-export const PLANT_RULES: Readonly<Record<PlantKind, { cost: number; hp: number }>> = {
-  shooter: { cost: 100, hp: 4 },
-  sunflower: { cost: 50, hp: 4 },
-  wall: { cost: 50, hp: 12 },
+export const PLANT_RULES: Readonly<Record<PlantKind, { cost: number; hp: number; cooldown: number }>> = {
+  shooter: { cost: 100, hp: 4, cooldown: 7.5 },
+  sunflower: { cost: 50, hp: 4, cooldown: 7.5 },
+  wall: { cost: 50, hp: 12, cooldown: 20 },
 };
 
-const ROWS = 3;
 const COLS = 5;
 const ENTRY_X = 5.4;
 const BREACH_X = -0.5;
@@ -55,50 +78,80 @@ const WALK_SPEED = (ENTRY_X - BREACH_X) / 90;
 const PROJECTILE_SPEED = 4.8;
 const PROJECTILE_EXIT_X = 5.8;
 const PLANT_EDGE = 0.45;
-const SUN_INTERVAL = 15;
+const FLOWER_INTERVAL = 15;
+const SUN_LIFETIME = 20;
 const BITE_INTERVAL = 2;
-const WAVE_GAP = 3;
+const ATTACK_INTERVAL = 1.5;
 const EPSILON = 1e-8;
 
-/** Simulation only: no DOM, audio, storage, wall clock, or automatic shooting. */
+function seededRandom(seed: number): () => number {
+  let value = seed >>> 0;
+  return () => {
+    value = (value + 0x6D2B79F5) >>> 0;
+    let result = Math.imul(value ^ value >>> 15, value | 1);
+    result ^= result + Math.imul(result ^ result >>> 7, result | 61);
+    return ((result ^ result >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+function spawnSchedule(options: BattleOptions, random: () => number): Spawn[] {
+  const schedule: Spawn[] = [];
+  while (schedule.length < options.totalZombies) {
+    const bag = Array.from({ length: options.rows }, (_, row) => row);
+    for (let index = bag.length - 1; index > 0; index--) {
+      const other = Math.floor(random() * (index + 1));
+      [bag[index], bag[other]] = [bag[other], bag[index]];
+    }
+    if (bag[0] === schedule.at(-1)?.row) {
+      const other = 1 + Math.floor(random() * (bag.length - 1));
+      [bag[0], bag[other]] = [bag[other], bag[0]];
+    }
+    for (const row of bag) {
+      if (schedule.length === options.totalZombies) break;
+      schedule.push({ at: 30 + schedule.length * options.spawnInterval, row });
+    }
+  }
+  return schedule;
+}
+
+/** Pure active-time simulation: no DOM, audio, storage, or wall clock. */
 export class Battle {
   readonly state: BattleState;
   private serial = 0;
+  private nextSkySunAt = 1;
+  private hasPlantedShooter = false;
+  private shooterTurn = 0;
+  private readonly randomSun: () => number;
   private readonly answeredQuestions = new Set<string>();
 
-  constructor(options: { waves: number; slow?: boolean }) {
-    if (!Number.isSafeInteger(options.waves) || options.waves < 1) {
-      throw new RangeError('A battle must have a positive integer wave count.');
+  constructor(options: BattleOptions) {
+    if ((options.rows !== 3 && options.rows !== 5)
+      || !Number.isSafeInteger(options.totalZombies) || options.totalZombies < 1 || options.totalZombies > 10000
+      || !Number.isFinite(options.spawnInterval) || options.spawnInterval <= 0
+      || !Number.isFinite(30 + (options.totalZombies - 1) * options.spawnInterval)
+      || (options.seed !== undefined && (!Number.isSafeInteger(options.seed) || options.seed < 0 || options.seed > 0xFFFFFFFF))) {
+      throw new RangeError('Invalid road count, spawn schedule, or unsigned 32-bit seed.');
     }
+    const seed = options.seed ?? Math.floor(Math.random() * 4294967296);
+    this.randomSun = seededRandom(seed ^ 0x9E3779B9);
     this.state = {
-      phase: 'ready',
-      plants: [],
-      zombies: [],
-      projectiles: [],
-      sun: 100,
-      wave: 0,
-      totalWaves: options.waves,
-      elapsed: 0,
-      waveDelay: 0,
-      systemSunElapsed: 0,
-      shots: 0,
-      slow: options.slow ?? false,
+      phase: 'ready', rows: options.rows, cols: COLS,
+      plants: [], zombies: [], projectiles: [], suns: [], sun: 0, ammo: 0,
+      cardCooldowns: { shooter: 0, sunflower: 0, wall: 0 },
+      spawned: 0, totalZombies: options.totalZombies,
+      spawnSchedule: spawnSchedule(options, seededRandom(seed)),
+      rescues: Array<boolean>(options.rows).fill(true),
+      rescueActivations: Array<number>(options.rows).fill(0),
+      nextWarning: null, elapsed: 0, shots: 0, ammoSpent: 0, slow: options.slow ?? false,
     };
-    for (let row = 0; row < ROWS; row += 1) {
-      this.state.plants.push(this.makePlant('shooter', row, 0));
-    }
   }
 
   get canAsk(): boolean {
-    return this.state.phase === 'playing'
-      && this.state.zombies.length > 0
-      && this.state.projectiles.length === 0;
+    return this.state.phase === 'playing' && this.hasPlantedShooter && this.state.ammo <= 9;
   }
 
   start(): void {
-    if (this.state.phase !== 'ready') return;
-    this.state.phase = 'playing';
-    this.spawnWave();
+    if (this.state.phase === 'ready') this.state.phase = 'playing';
   }
 
   setPaused(paused: boolean): void {
@@ -108,30 +161,40 @@ export class Battle {
 
   plant(kind: PlantKind, row: number, col: number): boolean {
     const { state } = this;
-    if (!Object.hasOwn(PLANT_RULES, kind)) return false;
+    if (state.phase !== 'playing' || !Object.hasOwn(PLANT_RULES, kind) || !this.validCell(row, col)) return false;
     const rule = PLANT_RULES[kind];
-    if (state.phase !== 'ready' && state.phase !== 'playing') return false;
-    if (!rule || !Number.isInteger(row) || !Number.isInteger(col)) return false;
-    if (row < 0 || row >= ROWS || col < 0 || col >= COLS) return false;
-    if (state.sun < rule.cost) return false;
-    if (state.plants.some((plant) => plant.row === row && plant.col === col)) return false;
+    if (state.sun < rule.cost || state.cardCooldowns[kind] > EPSILON
+      || state.plants.some(plant => plant.row === row && plant.col === col)) return false;
     state.sun -= rule.cost;
-    state.plants.push(this.makePlant(kind, row, col));
+    state.cardCooldowns[kind] = rule.cooldown;
+    state.plants.push({ id: this.nextId('plant'), row, col, kind, hp: rule.hp, productionElapsed: 0, attackCooldown: 0 });
+    if (kind === 'shooter') this.hasPlantedShooter = true;
     return true;
   }
 
-  shoot(questionId: string): boolean {
+  removePlant(row: number, col: number): boolean {
+    if (this.state.phase !== 'playing' || !this.validCell(row, col)) return false;
+    const index = this.state.plants.findIndex(plant => plant.row === row && plant.col === col);
+    if (index < 0) return false;
+    this.state.plants.splice(index, 1);
+    return true;
+  }
+
+  collectSun(id: string): boolean {
+    if (this.state.phase !== 'playing') return false;
+    const index = this.state.suns.findIndex(sun => sun.id === id);
+    if (index < 0) return false;
+    this.state.sun += this.state.suns[index].value;
+    this.state.suns.splice(index, 1);
+    return true;
+  }
+
+  /** A question's entire reward is accepted once, or not at all. */
+  grantAmmo(questionId: string): boolean {
     if (!this.canAsk || typeof questionId !== 'string' || !questionId.trim() || this.answeredQuestions.has(questionId)) return false;
     this.answeredQuestions.add(questionId);
-    this.state.shots += 1;
-    for (const plant of this.state.plants) {
-      if (plant.kind !== 'shooter') continue;
-      this.state.projectiles.push({
-        id: this.nextId('pea'),
-        row: plant.row,
-        x: plant.col + 0.3,
-      });
-    }
+    this.state.ammo += 3;
+    this.state.shots++;
     return true;
   }
 
@@ -139,7 +202,6 @@ export class Battle {
   update(dt: number): void {
     if (this.state.phase !== 'playing' || !Number.isFinite(dt) || dt <= 0) return;
     let remaining = dt;
-    // Small deterministic steps prevent bullets or zombies tunnelling past targets.
     while (remaining > EPSILON && this.state.phase === 'playing') {
       const step = Math.min(remaining, 0.05);
       this.advance(step);
@@ -150,41 +212,79 @@ export class Battle {
   private advance(dt: number): void {
     const { state } = this;
     state.elapsed += dt;
+    for (const kind of Object.keys(PLANT_RULES) as PlantKind[]) {
+      state.cardCooldowns[kind] = Math.max(0, state.cardCooldowns[kind] - dt);
+    }
+    for (const plant of state.plants) plant.attackCooldown = Math.max(0, plant.attackCooldown - dt);
     this.produceSun(dt);
-    const hadZombies = state.zombies.length > 0;
+    this.spawnDueZombies();
     this.advanceProjectiles(dt);
     this.advanceZombies(dt);
     if (state.phase !== 'playing') return;
-
-    if (hadZombies && state.zombies.length === 0) {
-      if (state.wave === state.totalWaves) {
-        state.phase = 'won';
-        state.projectiles = [];
-        state.waveDelay = 0;
-      } else {
-        state.waveDelay = WAVE_GAP;
-      }
-    } else if (!hadZombies && state.zombies.length === 0) {
-      state.waveDelay = Math.max(0, state.waveDelay - dt);
-      if (state.waveDelay < EPSILON) this.spawnWave();
+    this.fireReadyShooters();
+    if (state.spawned === state.totalZombies && state.zombies.length === 0) {
+      state.phase = 'won';
+      state.projectiles = [];
+      state.nextWarning = null;
     }
   }
 
   private produceSun(dt: number): void {
     const { state } = this;
-    state.systemSunElapsed += dt;
-    while (state.systemSunElapsed + EPSILON >= SUN_INTERVAL) {
-      state.systemSunElapsed = Math.max(0, state.systemSunElapsed - SUN_INTERVAL);
-      state.sun += 25;
+    for (const sun of state.suns) sun.age += dt;
+    state.suns = state.suns.filter(sun => sun.age + EPSILON < SUN_LIFETIME);
+    while (state.elapsed + EPSILON >= this.nextSkySunAt) {
+      this.makeSun(this.randomSun() * (COLS - 1), Math.floor(this.randomSun() * state.rows), 'sky');
+      this.nextSkySunAt += this.nextSkySunAt < 7 ? 2 : 8;
     }
     for (const plant of state.plants) {
       if (plant.kind !== 'sunflower') continue;
       plant.productionElapsed += dt;
-      while (plant.productionElapsed + EPSILON >= SUN_INTERVAL) {
-        plant.productionElapsed = Math.max(0, plant.productionElapsed - SUN_INTERVAL);
-        state.sun += 25;
+      while (plant.productionElapsed + EPSILON >= FLOWER_INTERVAL) {
+        plant.productionElapsed = Math.max(0, plant.productionElapsed - FLOWER_INTERVAL);
+        this.makeSun(plant.col, plant.row, 'sunflower');
       }
     }
+  }
+
+  private makeSun(x: number, row: number, source: Sun['source']): void {
+    this.state.suns.push({ id: this.nextId('sun'), x, row, age: 0, value: 25, fallDuration: source === 'sky' ? 3 : 0, source });
+  }
+
+  private fireReadyShooters(): void {
+    const { state } = this;
+    const shooters = state.plants.filter(plant => plant.kind === 'shooter');
+    if (!shooters.length || !state.ammo) return;
+    const start = this.shooterTurn % shooters.length;
+    for (let offset = 0; offset < shooters.length && state.ammo > 0; offset++) {
+      const index = (start + offset) % shooters.length;
+      const plant = shooters[index];
+      if (plant.attackCooldown > EPSILON) continue;
+      const muzzle = plant.col + 0.3;
+      const target = this.nearestTarget(plant.row, muzzle);
+      if (!target) continue;
+      let reserved = 0;
+      for (const pea of state.projectiles) {
+        if (pea.row === plant.row && this.nearestTarget(pea.row, pea.x)?.id === target.id) reserved++;
+      }
+      // The first enemy must intercept every new pea; wait for reserved damage
+      // rather than wasting ammunition aimed through it at an enemy behind it.
+      if (reserved >= target.hp) continue;
+      state.projectiles.push({ id: this.nextId('pea'), row: plant.row, x: muzzle });
+      state.ammo--;
+      state.ammoSpent++;
+      plant.attackCooldown = ATTACK_INTERVAL;
+      this.shooterTurn = (index + 1) % shooters.length;
+    }
+  }
+
+  private nearestTarget(row: number, x: number): Zombie | undefined {
+    let target: Zombie | undefined;
+    for (const zombie of this.state.zombies) {
+      if (zombie.hp > 0 && zombie.row === row && zombie.x >= x - 0.25
+        && (!target || zombie.x < target.x)) target = zombie;
+    }
+    return target;
   }
 
   private advanceProjectiles(dt: number): void {
@@ -193,13 +293,9 @@ export class Battle {
     let killed = false;
     for (const pea of state.projectiles) {
       const endX = pea.x + PROJECTILE_SPEED * dt;
-      let target: Zombie | undefined;
-      for (const zombie of state.zombies) {
-        if (zombie.hp > 0 && zombie.row === pea.row && zombie.x >= pea.x - 0.25
-          && zombie.x <= endX + 0.25 && (!target || zombie.x < target.x)) target = zombie;
-      }
-      if (target) {
-        target.hp -= 1;
+      const target = this.nearestTarget(pea.row, pea.x);
+      if (target && target.x <= endX + 0.25) {
+        target.hp--;
         killed ||= target.hp === 0;
       } else if (endX < PROJECTILE_EXIT_X) {
         pea.x = endX;
@@ -214,7 +310,9 @@ export class Battle {
     const { state } = this;
     const distance = WALK_SPEED * (state.slow ? 0.75 : 1) * dt;
     let destroyed = false;
+    let rescued = false;
     for (const zombie of state.zombies) {
+      if (zombie.hp <= 0) continue;
       const nextX = zombie.x - distance;
       let blocker: Plant | undefined;
       for (const plant of state.plants) {
@@ -229,7 +327,7 @@ export class Battle {
         }
         zombie.biteElapsed += dt;
         if (zombie.biteElapsed + EPSILON >= BITE_INTERVAL) {
-          blocker.hp -= 1;
+          blocker.hp--;
           destroyed ||= blocker.hp === 0;
           zombie.biteElapsed = Math.max(0, zombie.biteElapsed - BITE_INTERVAL);
         }
@@ -238,40 +336,38 @@ export class Battle {
         zombie.targetId = null;
         zombie.biteElapsed = 0;
       }
-      if (zombie.x <= BREACH_X) {
-        state.phase = 'lost';
-        break;
+      if (zombie.x <= BREACH_X + EPSILON) {
+        if (state.rescues[zombie.row]) {
+          state.rescues[zombie.row] = false;
+          state.rescueActivations[zombie.row]++;
+          for (const other of state.zombies) if (other.row === zombie.row) other.hp = 0;
+          rescued = true;
+        } else {
+          state.phase = 'lost';
+          break;
+        }
       }
     }
     if (destroyed) state.plants = state.plants.filter(plant => plant.hp > 0);
+    if (rescued) state.zombies = state.zombies.filter(zombie => zombie.hp > 0);
   }
 
-  private spawnWave(): void {
-    this.state.wave += 1;
-    this.state.waveDelay = 0;
-    this.state.zombies = Array.from({ length: ROWS }, (_, row) => ({
-      id: this.nextId('zombie'),
-      row,
-      x: ENTRY_X,
-      hp: 3,
-      biteElapsed: 0,
-      targetId: null,
-    }));
+  private spawnDueZombies(): void {
+    const { state } = this;
+    while (state.spawned < state.totalZombies && state.elapsed + EPSILON >= state.spawnSchedule[state.spawned].at) {
+      const { row } = state.spawnSchedule[state.spawned++];
+      state.zombies.push({ id: this.nextId('zombie'), row, x: ENTRY_X, hp: 3, biteElapsed: 0, targetId: null });
+    }
+    const next = state.spawnSchedule[state.spawned];
+    const secondsUntil = next ? Math.max(0, next.at - state.elapsed) : Infinity;
+    state.nextWarning = next && secondsUntil <= 6 + EPSILON ? { row: next.row, secondsUntil } : null;
   }
 
-  private makePlant(kind: PlantKind, row: number, col: number): Plant {
-    return {
-      id: this.nextId('plant'),
-      row,
-      col,
-      kind,
-      hp: PLANT_RULES[kind].hp,
-      productionElapsed: 0,
-    };
+  private validCell(row: number, col: number): boolean {
+    return Number.isInteger(row) && Number.isInteger(col) && row >= 0 && row < this.state.rows && col >= 0 && col < COLS;
   }
 
   private nextId(prefix: string): string {
-    this.serial += 1;
-    return `${prefix}-${this.serial}`;
+    return `${prefix}-${++this.serial}`;
   }
 }

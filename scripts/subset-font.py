@@ -60,6 +60,9 @@ def build() -> None:
             raise ValueError("The subset must retain copyright and license metadata")
 
     data = OUTPUT.read_bytes()
+    OUTPUT.with_suffix(".coverage.json").write_text(json.dumps({
+        "sha256": sha256(data).hexdigest(), "codepoints": sorted(wanted),
+    }, separators=(",", ":")) + "\n", encoding="utf-8")
     print(json.dumps({"source_bytes": len(source_data), "output_bytes": len(data),
                       "reduction_percent": round((1 - len(data) / len(source_data)) * 100, 2),
                       "codepoints": len(wanted), "axes": axes, "sha256": sha256(data).hexdigest()}, indent=2))

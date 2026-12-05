@@ -1,223 +1,286 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Battle, PLANT_RULES } from '../src/battle.ts';
+import { Battle } from '../src/battle.ts';
+import type { BattleOptions, PlantKind, Zombie } from '../src/battle.ts';
 
-function until(battle: Battle, condition: () => boolean, budget = 20): void {
-  let elapsed = 0;
-  while (!condition() && elapsed < budget) {
-    battle.update(0.01);
-    elapsed += 0.01;
-  }
-  assert.ok(condition(), 'Expected simulation condition within time budget');
+const options: BattleOptions = { rows: 3, totalZombies: 8, spawnInterval: 20, seed: 123 };
+const zombie = (id: string, row: number, x = 5.4, hp = 3): Zombie => ({ id, row, x, hp, biteElapsed: 0, targetId: null });
+const collectAll = (battle: Battle) => { for (const sun of [...battle.state.suns]) battle.collectSun(sun.id); };
+function fundedBattle(rows: 3 | 5 = 3): Battle {
+  const battle = new Battle({ ...options, rows });
+  battle.start();
+  battle.state.sun = 1000;
+  return battle;
 }
 
-test('ready state has an affordable independent defense and starts only once', () => {
-  const battle = new Battle({ waves: 4 });
+test('empty zero-resource start and first warning at 24 seconds, first enemy at 30', () => {
+  const battle = new Battle(options);
   assert.equal(battle.state.phase, 'ready');
-  assert.equal(battle.state.sun, 100);
-  assert.deepEqual(battle.state.plants.map(({ row, col, kind }) => ({ row, col, kind })), [
-    { row: 0, col: 0, kind: 'shooter' },
-    { row: 1, col: 0, kind: 'shooter' },
-    { row: 2, col: 0, kind: 'shooter' },
-  ]);
-  battle.update(60);
-  assert.equal(battle.state.elapsed, 0);
-  assert.equal(battle.canAsk, false);
-  battle.start();
-  battle.start();
-  assert.equal(battle.state.wave, 1);
-  assert.equal(battle.state.zombies.length, 3);
-  assert.equal(battle.canAsk, true);
-});
-
-test('planting validates funds, cells, bounds, and phase without charging failures', () => {
-  const battle = new Battle({ waves: 1 });
-  assert.equal(battle.plant('wall', 0, 1), true);
-  assert.equal(battle.state.sun, 100 - PLANT_RULES.wall.cost);
-  assert.equal(battle.plant('wall', 0, 1), false);
-  assert.equal(battle.plant('shooter', 1, 1), false);
-  assert.equal(battle.plant('wall', -1, 1), false);
-  assert.equal(battle.plant('wall', 3, 1), false);
-  assert.equal(battle.plant('wall', 1, 5), false);
-  assert.equal(battle.plant('wall', 1.2, 1), false);
-  assert.equal(battle.plant('wall', 1, Number.NaN), false);
-  assert.equal(battle.state.sun, 50);
-  assert.equal(battle.plant('sunflower', 1, 1), true);
   assert.equal(battle.state.sun, 0);
+  assert.equal(battle.state.ammo, 0);
+  assert.deepEqual(battle.state.plants, []);
+  assert.deepEqual(battle.state.zombies, []);
+  assert.equal(battle.canAsk, false);
   battle.start();
-  battle.setPaused(true);
-  battle.state.sun = 100;
-  assert.equal(battle.plant('wall', 2, 1), false);
+  battle.start();
+  battle.update(23.9);
+  assert.equal(battle.state.nextWarning, null);
+  battle.update(0.1);
+  assert.equal(battle.state.nextWarning?.row, battle.state.spawnSchedule[0].row);
+  assert.ok(Math.abs(battle.state.nextWarning!.secondsUntil - 6) < 1e-7);
+  battle.update(5.9);
+  assert.equal(battle.state.spawned, 0);
+  battle.update(0.1);
+  assert.equal(battle.state.spawned, 1);
+  assert.equal(battle.state.zombies.length, 1);
+  assert.equal(battle.state.zombies[0].row, battle.state.spawnSchedule[0].row);
+  battle.update(20);
+  assert.equal(battle.state.spawned, 2, 'Second enemy appears while the first is still alive');
+});
+
+test('sky sun is manually collectible while falling, expires at 20 seconds and cannot be collected twice', () => {
+  const battle = new Battle(options);
+  battle.start();
+  battle.update(1);
+  const sun = battle.state.suns[0];
+  assert.equal(sun.age, 0);
+  assert.equal(sun.fallDuration, 3);
+  assert.equal(battle.state.sun, 0);
+  assert.equal(battle.collectSun(sun.id), true);
+  assert.equal(battle.collectSun(sun.id), false);
+  assert.equal(battle.state.sun, 25);
+  battle.update(6);
+  assert.equal(battle.state.suns.length, 3, 'Four initial suns at 1, 3, 5 and 7 seconds');
+  collectAll(battle);
   assert.equal(battle.state.sun, 100);
+  assert.equal(battle.plant('shooter', 0, 0), true, 'First shooter is affordable at 7 seconds');
+  battle.update(8);
+  const expiring = battle.state.suns[0].id;
+  battle.update(19.9);
+  assert.ok(battle.state.suns.some(item => item.id === expiring));
+  battle.update(0.1);
+  assert.equal(battle.state.suns.some(item => item.id === expiring), false);
+  assert.equal(battle.collectSun(expiring), false);
+  assert.equal(battle.state.sun, 0, 'Uncollected suns never become money');
 });
 
-test('accepted answer shoots once per live shooter and cannot be replayed', () => {
-  const battle = new Battle({ waves: 1 });
-  assert.equal(battle.shoot('before-start'), false);
+test('two-sunflower opening still buys its first shooter before the first enemy', () => {
+  const battle = new Battle(options);
   battle.start();
-  assert.equal(battle.shoot(''), false);
-  assert.equal(battle.shoot('question-1'), true);
-  assert.equal(battle.state.projectiles.length, 3);
-  assert.equal(battle.state.shots, 1);
-  assert.equal(battle.shoot('question-1'), false);
-  assert.equal(battle.shoot('question-2'), false);
-  assert.equal(battle.canAsk, false);
-  battle.update(2);
-  assert.deepEqual(battle.state.zombies.map(({ hp }) => hp), [2, 2, 2]);
-  assert.equal(battle.state.projectiles.length, 0);
+  for (let step = 0; step < 300; step++) {
+    battle.update(0.1);
+    collectAll(battle);
+    const flowers = battle.state.plants.filter(plant => plant.kind === 'sunflower');
+    if (flowers.length < 2) battle.plant('sunflower', flowers.length, 0);
+    else if (battle.plant('shooter', battle.state.spawnSchedule[0].row, 1)) break;
+  }
+  assert.equal(battle.state.plants.filter(plant => plant.kind === 'sunflower').length, 2);
+  assert.equal(battle.state.plants.filter(plant => plant.kind === 'shooter').length, 1);
+  assert.ok(battle.state.elapsed <= 25.6);
+  assert.equal(battle.state.spawned, 0);
+});
+
+test('sunflowers emit collectible sun after 15 seconds without automatically crediting it', () => {
+  const battle = fundedBattle();
+  battle.plant('sunflower', 2, 4);
+  const balance = battle.state.sun;
+  battle.update(14.9);
+  assert.equal(battle.state.suns.some(sun => sun.source === 'sunflower'), false);
+  battle.update(0.1);
+  const sun = battle.state.suns.find(item => item.source === 'sunflower')!;
+  assert.equal(battle.state.sun, balance);
+  assert.deepEqual([sun.x, sun.row, sun.value, sun.fallDuration], [4, 2, 25, 0]);
+  battle.collectSun(sun.id);
+  assert.equal(battle.state.sun, balance + 25);
+});
+
+test('plants respect cost, exact card cooldown, occupancy, bounds and shovel retains cooldown', () => {
+  const battle = fundedBattle(5);
+  assert.equal(battle.plant('shooter', 4, 4), true);
+  assert.equal(battle.state.sun, 900);
+  assert.equal(battle.state.plants[0].hp, 4);
+  assert.equal(battle.plant('sunflower', 4, 4), false);
+  assert.equal(battle.plant('shooter', 0, 0), false);
+  assert.equal(battle.removePlant(4, 4), true);
+  assert.equal(battle.removePlant(4, 4), false);
+  assert.equal(battle.state.sun, 900);
+  assert.equal(battle.state.cardCooldowns.shooter, 7.5);
+  assert.equal(battle.plant('shooter', 4, 4), false);
+  battle.update(7.5);
+  assert.equal(battle.plant('shooter', 4, 4), true);
+  for (const [row, col] of [[-1, 0], [5, 0], [0, 5], [0, -1], [0.5, 1], [0, NaN], [Infinity, 0]]) {
+    assert.equal(battle.plant('wall', row, col), false);
+  }
+  assert.equal(battle.plant('wall', 0, 0), true);
+  assert.equal(battle.state.plants.find(plant => plant.kind === 'wall')!.hp, 12);
+  battle.update(19.99);
+  assert.equal(battle.plant('wall', 1, 0), false);
+  battle.update(0.01);
+  assert.equal(battle.plant('wall', 1, 0), true);
+});
+
+test('answer rewards are idempotent, capped atomically, and unlocked by first shooter even after shovelling', () => {
+  const battle = fundedBattle();
+  assert.equal(battle.grantAmmo('before-shooter'), false);
+  battle.plant('shooter', 0, 0);
   assert.equal(battle.canAsk, true);
-  assert.equal(battle.shoot('question-1'), false);
-  assert.equal(battle.shoot('question-2'), true);
-});
-
-test('empty lanes do not transfer their projectile damage to another lane', () => {
-  const battle = new Battle({ waves: 2 });
-  battle.start();
-  battle.state.zombies = battle.state.zombies.filter(({ row }) => row === 0);
-  battle.state.zombies[0]!.x = 2;
-  battle.shoot('lane-check');
-  battle.update(2);
-  assert.equal(battle.state.zombies[0]!.hp, 2);
-  assert.equal(battle.state.projectiles.length, 0);
-  assert.equal(battle.state.phase, 'playing');
-});
-
-test('pausing freezes projectiles, enemies, production, and active time', () => {
-  const battle = new Battle({ waves: 2 });
-  battle.plant('sunflower', 0, 1);
-  battle.start();
-  battle.update(14.5);
-  battle.shoot('pause-shot');
-  battle.update(0.2);
-  battle.setPaused(true);
-  const pausedState = structuredClone(battle.state);
-  battle.update(600);
-  assert.deepEqual(battle.state, pausedState);
+  assert.equal(battle.grantAmmo('one'), true);
+  assert.equal(battle.grantAmmo('one'), false);
+  assert.equal(battle.state.ammo, 3);
+  for (const id of ['two', 'three', 'four']) assert.equal(battle.grantAmmo(id), true);
+  assert.equal(battle.state.ammo, 12);
   assert.equal(battle.canAsk, false);
+  assert.equal(battle.grantAmmo('five'), false);
+  battle.state.ammo = 10;
+  assert.equal(battle.grantAmmo('five'), false);
+  battle.state.ammo = 9;
+  assert.equal(battle.grantAmmo('five'), true, 'Failed capacity checks do not consume question IDs');
+  battle.state.ammo = 0;
+  battle.removePlant(0, 0);
+  assert.equal(battle.canAsk, true, 'Questions remain available after the first shooter was planted');
+  assert.equal(battle.state.shots, 5);
+});
+
+test('automatic firing waits for a forward same-road target and does not block new questions', () => {
+  const battle = fundedBattle();
+  battle.plant('shooter', 0, 2);
+  battle.grantAmmo('ammo');
+  battle.update(2);
+  assert.equal(battle.state.ammo, 3);
+  battle.state.zombies = [zombie('other-row', 1), zombie('behind', 0, 0)];
+  battle.update(0.1);
+  assert.equal(battle.state.ammoSpent, 0);
+  battle.state.zombies.push(zombie('ahead', 0));
+  battle.update(0.05);
+  assert.equal(battle.state.ammo, 2);
+  assert.equal(battle.state.projectiles.length, 1);
+  assert.equal(battle.canAsk, true, 'In-flight projectiles do not suppress questions');
+  assert.equal(battle.grantAmmo('during-flight'), true);
+  battle.update(1.4);
+  assert.equal(battle.state.ammoSpent, 1);
+  battle.update(0.1);
+  assert.equal(battle.state.ammoSpent, 2);
+  assert.equal(battle.state.zombies.find(enemy => enemy.id === 'other-row')!.hp, 3);
+});
+
+test('scarce ammunition rotates between ready shooters instead of starving later roads', () => {
+  const battle = fundedBattle();
+  for (let row = 0; row < 3; row++) {
+    if (row) battle.update(7.5);
+    battle.plant('shooter', row, 0);
+  }
+  battle.state.zombies = [0, 1, 2].map(row => zombie(`target-${row}`, row, 5.4));
+  const roads: number[] = [];
+  for (let turn = 0; turn < 6; turn++) {
+    battle.state.ammo = 1;
+    battle.update(0.05);
+    roads.push(battle.state.projectiles.at(-1)!.row);
+    battle.update(1.5);
+  }
+  assert.deepEqual(roads, [0, 1, 2, 0, 1, 2]);
+  assert.equal(battle.state.ammoSpent, 6);
+});
+
+test('multiple shooters reserve in-flight damage instead of overshooting the first enemy', () => {
+  const battle = fundedBattle();
+  for (let col = 0; col < 3; col++) {
+    if (col) battle.update(7.5);
+    battle.plant('shooter', 0, col);
+  }
+  battle.state.zombies = [zombie('one-hit', 0, 5.4, 1)];
+  battle.state.ammo = 12;
+  battle.update(0.05);
+  assert.equal(battle.state.ammoSpent, 1);
+  assert.equal(battle.state.projectiles.length, 1);
+  battle.update(2);
+  assert.equal(battle.state.ammoSpent, 1);
+  assert.equal(battle.state.ammo, 11);
+  assert.equal(battle.state.zombies.length, 0);
+});
+
+test('pause freezes all timers and blocks resource, planting, shovel and reward actions', () => {
+  const battle = fundedBattle();
+  battle.plant('sunflower', 1, 0);
+  battle.plant('shooter', 0, 0);
+  battle.grantAmmo('before-pause');
+  battle.update(30.1);
+  battle.setPaused(true);
+  const paused = structuredClone(battle.state);
+  battle.update(600);
+  assert.equal(battle.collectSun(battle.state.suns[0].id), false);
+  assert.equal(battle.plant('wall', 2, 4), false);
+  assert.equal(battle.removePlant(0, 0), false);
+  assert.equal(battle.grantAmmo('paused'), false);
+  battle.start();
+  assert.deepEqual(battle.state, paused);
   battle.setPaused(false);
   battle.update(0.1);
-  assert.ok(Math.abs(battle.state.elapsed - 14.8) < 1e-7);
-  assert.equal(battle.state.sun, 50);
+  assert.ok(battle.state.elapsed > paused.elapsed);
 });
 
-test('system and each sunflower produce on their own active-time intervals', () => {
-  const battle = new Battle({ waves: 1 });
-  battle.plant('sunflower', 0, 1);
-  battle.start();
-  battle.update(14.99);
-  assert.equal(battle.state.sun, 50);
-  battle.update(0.02);
-  assert.equal(battle.state.sun, 100);
-  battle.plant('sunflower', 1, 1);
-  assert.equal(battle.state.sun, 50);
-  battle.update(14.98);
-  assert.equal(battle.state.sun, 50);
-  battle.update(0.01);
-  assert.equal(battle.state.sun, 100);
-  battle.update(0.01);
-  assert.equal(battle.state.sun, 125);
-});
-
-test('wave intermission also pauses and cannot ask questions', () => {
-  const battle = new Battle({ waves: 2 });
-  battle.start();
-  for (const zombie of battle.state.zombies) zombie.hp = 1;
-  battle.shoot('clear-wave');
-  until(battle, () => battle.state.zombies.length === 0);
-  assert.equal(battle.state.wave, 1);
-  assert.equal(battle.canAsk, false);
-  assert.ok(Math.abs(battle.state.waveDelay - 3) < 1e-7);
-  battle.setPaused(true);
-  battle.update(30);
-  assert.equal(battle.state.waveDelay, 3);
-  battle.setPaused(false);
-  battle.update(2.9);
-  assert.equal(battle.state.wave, 1);
-  battle.update(0.11);
-  assert.equal(battle.state.wave, 2);
-  assert.equal(battle.state.zombies.length, 3);
-});
-
-test('walls block and take bites before enemies proceed', () => {
-  const battle = new Battle({ waves: 1 });
-  battle.plant('wall', 0, 4);
-  battle.start();
-  battle.update(30);
-  const wall = battle.state.plants.find(({ kind }) => kind === 'wall');
-  assert.ok(wall);
-  assert.ok(wall.hp < 12 && wall.hp > 0);
-  assert.ok(Math.abs(battle.state.zombies[0]!.x - 4.45) < 1e-7);
-  battle.update(30);
-  assert.equal(battle.state.plants.some(({ kind }) => kind === 'wall'), false);
-  assert.ok(battle.state.zombies[0]!.x < 4.45);
-});
-
-test('assistance changes only movement speed, including the same biting rate', () => {
-  const normal = new Battle({ waves: 1 });
-  const slow = new Battle({ waves: 1, slow: true });
-  normal.start();
-  slow.start();
-  normal.update(20);
-  slow.update(20);
-  const normalDistance = 5.4 - normal.state.zombies[0]!.x;
-  const slowDistance = 5.4 - slow.state.zombies[0]!.x;
-  assert.ok(Math.abs(slowDistance / normalDistance - 0.75) < 1e-7);
-  assert.equal(normal.state.sun, slow.state.sun);
-  for (const battle of [normal, slow]) {
-    for (const zombie of battle.state.zombies) zombie.x = 0.45;
-    battle.update(2.01);
-    assert.deepEqual(battle.state.plants.map(({ hp }) => hp), [3, 3, 3]);
-  }
-});
-
-test('three initial shooters can finish all six waves without upgrades', () => {
-  const battle = new Battle({ waves: 6 });
-  battle.start();
-  let answerNumber = 0;
-  let sinceAnswer = 6;
-  for (let frame = 0; frame < 6_000 && battle.state.phase === 'playing'; frame += 1) {
-    if (battle.canAsk && sinceAnswer >= 6) {
-      assert.equal(battle.shoot(`answer-${answerNumber++}`), true);
-      sinceAnswer = 0;
-    }
-    battle.update(0.05);
-    sinceAnswer += 0.05;
-  }
-  assert.equal(battle.state.phase, 'won');
-  assert.equal(battle.state.wave, 6);
-  assert.equal(battle.state.shots, 18);
-  assert.equal(battle.state.plants.length, 3);
-  assert.equal(battle.state.zombies.length, 0);
-  const finalState = structuredClone(battle.state);
-  battle.update(100);
-  battle.start();
-  battle.setPaused(true);
-  assert.equal(battle.plant('wall', 0, 1), false);
-  assert.equal(battle.shoot('after-win'), false);
-  assert.deepEqual(battle.state, finalState);
-});
-
-test('without answering a breached lane ends the battle and freezes its state', () => {
-  const battle = new Battle({ waves: 4 });
-  battle.start();
-  battle.update(120);
+test('one rescue clears only already-entered enemies on its road; the next breach loses', () => {
+  const battle = fundedBattle();
+  const schedule = structuredClone(battle.state.spawnSchedule);
+  battle.state.zombies = [zombie('breach', 0, -0.499), zombie('same-road', 0, 5), zombie('other-road', 1, 5)];
+  battle.update(0.05);
+  assert.equal(battle.state.rescues[0], false);
+  assert.deepEqual(battle.state.rescueActivations, [1, 0, 0]);
+  assert.deepEqual(battle.state.zombies.map(enemy => enemy.id), ['other-road']);
+  assert.equal(battle.state.phase, 'playing');
+  assert.deepEqual(battle.state.spawnSchedule, schedule);
+  battle.state.zombies.push(zombie('second-breach', 0, -0.499));
+  battle.update(0.05);
   assert.equal(battle.state.phase, 'lost');
-  assert.ok(battle.state.zombies.some(({ x }) => x <= -0.5));
-  const finalState = structuredClone(battle.state);
-  battle.update(100);
-  battle.setPaused(false);
-  assert.deepEqual(battle.state, finalState);
-  assert.equal(battle.canAsk, false);
-  assert.equal(battle.shoot('after-loss'), false);
 });
 
-test('invalid deltas cannot corrupt the state and invalid wave counts are rejected', () => {
-  const battle = new Battle({ waves: 1 });
+test('empty intervals do not win early; last scheduled enemy cleared by rescue wins', () => {
+  const battle = new Battle({ ...options, totalZombies: 1 });
   battle.start();
-  const snapshot = structuredClone(battle.state);
-  for (const dt of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) battle.update(dt);
-  assert.deepEqual(battle.state, snapshot);
-  for (const waves of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
-    assert.throws(() => new Battle({ waves }), RangeError);
-  }
+  battle.update(29);
+  assert.equal(battle.state.phase, 'playing');
+  battle.update(91);
+  assert.equal(battle.state.phase, 'won');
+  assert.equal(battle.state.spawned, 1);
+  assert.equal(battle.state.zombies.length, 0);
+  assert.ok(Math.abs(battle.state.elapsed - 119.95) < 0.06, 'An unblocked enemy takes about 90 seconds after entry');
+  const finished = structuredClone(battle.state);
+  battle.update(1000);
+  battle.start();
+  battle.setPaused(false);
+  assert.equal(battle.grantAmmo('after-win'), false);
+  assert.deepEqual(battle.state, finished);
+});
+
+test('zombies bite blockers every two seconds, and slow mode changes walking only', () => {
+  const battle = fundedBattle();
+  battle.plant('wall', 0, 2);
+  battle.state.zombies = [zombie('biter', 0, 2.45)];
+  battle.update(1.99);
+  assert.equal(battle.state.plants[0].hp, 12);
+  battle.update(0.01);
+  assert.equal(battle.state.plants[0].hp, 11);
+  const normal = new Battle(options);
+  const slow = new Battle({ ...options, slow: true });
+  normal.start(); slow.start();
+  normal.update(40); slow.update(40);
+  const normalDistance = 5.4 - normal.state.zombies[0].x;
+  const slowDistance = 5.4 - slow.state.zombies[0].x;
+  assert.ok(Math.abs(slowDistance / normalDistance - 0.75) < 1e-8);
+  assert.equal(normal.state.spawned, slow.state.spawned);
+  assert.deepEqual(normal.state.suns, slow.state.suns);
+});
+
+test('malformed configuration and commands fail without corrupting state', () => {
+  for (const invalid of [
+    { rows: 4 }, { totalZombies: 0 }, { totalZombies: 1.5 }, { totalZombies: Infinity },
+    { totalZombies: Number.MAX_SAFE_INTEGER }, { spawnInterval: NaN }, { spawnInterval: 0 },
+    { spawnInterval: -1 }, { seed: NaN }, { seed: -1 }, { seed: 4294967296 },
+  ]) assert.throws(() => new Battle({ ...options, ...invalid } as BattleOptions), RangeError);
+  const battle = fundedBattle();
+  battle.plant('shooter', 0, 0);
+  const before = structuredClone(battle.state);
+  for (const dt of [0, -1, NaN, Infinity]) battle.update(dt);
+  for (const kind of ['__proto__', 'constructor', 'toString', 'missing']) assert.equal(battle.plant(kind as PlantKind, 0, 1), false);
+  for (const id of [null, undefined, 1, {}, '', '  ']) assert.equal(battle.grantAmmo(id as string), false);
+  assert.deepEqual(battle.state, before);
 });

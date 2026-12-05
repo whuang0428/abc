@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { WORDS } from '../src/content.ts';
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { gzipSync } from 'node:zlib';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../dist');
@@ -11,12 +13,18 @@ const total = files.reduce((sum, path) => sum + size(path), 0);
 const html = readFileSync(resolve(root, 'index.html'), 'utf8');
 const cssFiles = files.filter(path => path.endsWith('.css'));
 const jsFiles = files.filter(path => path.endsWith('.js'));
-assert.ok(total < 1_200_000, `Static release exceeded 1.2 MB: ${total}`);
+assert.ok(total < 4_000_000, `Static release exceeded 4 MB: ${total}`);
 assert.ok(jsFiles.length && cssFiles.length, 'Expected JavaScript and stylesheet bundles');
 for (const path of jsFiles) assert.ok(gzipSync(readFileSync(resolve(root, path))).length < 25_000, `JavaScript gzip exceeded 25 KB: ${path}`);
 const font = 'fonts/NotoSans-LatinIPA.woff2';
 assert.equal(readFileSync(resolve(root, font)).subarray(0, 4).toString(), 'wOF2');
 assert.ok(size(font) < 110_000, 'Font exceeded 110 KB');
+const coverage = JSON.parse(readFileSync(resolve(root, 'fonts/NotoSans-LatinIPA.coverage.json'), 'utf8'));
+assert.equal(createHash('sha256').update(readFileSync(resolve(root, font))).digest('hex'), coverage.sha256, 'Font coverage manifest must match actual WOFF2 bytes');
+const glyphs = new Set(coverage.codepoints);
+for (const word of WORDS) for (const char of word.english + word.ipa) {
+  assert.ok(glyphs.has(char.codePointAt(0)), `Missing font glyph for ${word.id}: ${char}`);
+}
 assert.ok(!files.some(path => path.endsWith('.ttf')), 'Original source font must stay outside the deployed site');
 
 // Verify the entry point and CSS still work below GitHub Pages' /abc/ path.
@@ -32,4 +40,11 @@ for (const path of cssFiles) {
     if (!match[1].startsWith('data:')) localAsset(match[1], path);
   }
 }
-console.log(JSON.stringify({ files: files.length, totalBytes: total, fontBytes: size(font), javascriptGzipBytes: jsFiles.reduce((sum, path) => sum + gzipSync(readFileSync(resolve(root, path))).length, 0) }, null, 2));
+// The whole 120-word release stays bounded; a battle only preloads <=8 targets.
+const largestWordAssets = WORDS.map(word => size(word.image) + size(word.audio)).sort((a, b) => b - a).slice(0, 8);
+const battleSprites = ['shooter', 'sunflower', 'wall', 'zombie', 'sun', 'mower', 'shovel'];
+const maxBattleTransfer = largestWordAssets.reduce((sum, bytes) => sum + bytes, 0) + size(font)
+  + battleSprites.reduce((sum, name) => sum + size(`assets/${name}.svg`), 0)
+  + [...jsFiles, ...cssFiles].reduce((sum, path) => sum + size(path), 0);
+assert.ok(maxBattleTransfer < 750_000, `Eight-word battle asset budget exceeded 750 KB: ${maxBattleTransfer}`);
+console.log(JSON.stringify({ maxBattleTransferBytes: maxBattleTransfer, files: files.length, totalBytes: total, fontBytes: size(font), javascriptGzipBytes: jsFiles.reduce((sum, path) => sum + gzipSync(readFileSync(resolve(root, path))).length, 0) }, null, 2));
