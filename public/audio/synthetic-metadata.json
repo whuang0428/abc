@@ -1022,27 +1022,41 @@
       "locale": "en-US",
       "runtime": "kokoro-js@1.2.1",
       "text": "key",
-      "phonemes": "kˈiː",
+      "phonemes": "kˈiː.",
       "speed": 0.9,
       "sampleRate": 24000,
-      "generatedAt": "2026-12-05T13:31:58.046Z",
+      "generatedAt": "2026-12-05T13:38:16.746786Z",
       "inputMode": "explicit-phonemes",
-      "sourceWavSha256": "458b23026d05b6e4bc5fff944d2b18f7fe8476cef9fd7d2e94e809fc89ea83a7",
+      "sourceWavSha256": "c8489718f4cb2e2aa3350114410b124d260720916db3007f50a3b54fc43609b8",
       "courseIpa": "/ki/",
-      "phonemeReview": "Broad American IPA matches course entry after removing stress and optional vowel length; read locked to present tense."
+      "phonemeReview": "Course broad American IPA with stress and optional vowel length retained; a terminal period supplies a phrase boundary to the synthesizer.",
+      "timestampSource": "source WAV filesystem modification time"
     },
     "waveformCheck": {
-      "durationSeconds": 1.425,
-      "peak": 0.35378119349479675,
-      "rms": 0.057831878981939006,
-      "voicedFraction": 0.28093567251461987,
+      "durationSeconds": 1.475,
+      "peak": 0.35842710733413696,
+      "rms": 0.057293189348687885,
+      "voicedFraction": 0.2872598870056497,
       "finite": true,
       "noClipping": true
     },
     "pronunciationVerification": {
       "inputPhonemesVerified": true,
       "humanListeningVerified": false,
-      "method": "Explicit phonemes checked against course broad American IPA, stress and optional vowel length normalized; all phonemes exist in tokenizer vocabulary. Waveform measurements do not establish spoken pronunciation accuracy."
+      "method": "Explicit phonemes checked against course broad American IPA, stress and optional vowel length normalized; all phonemes exist in tokenizer vocabulary. Waveform measurements do not establish spoken pronunciation accuracy.",
+      "machineTranscription": {
+        "status": "transcription matched",
+        "scope": "Revised source WAV before Vorbis encoding; independent unprompted ASR, not human listening review.",
+        "model": "Xenova/whisper-tiny.en",
+        "revision": "79fb389fc764e7c395bd330e9531d9d32ada7049",
+        "dtype": "q8",
+        "runtime": "@huggingface/transformers@3.8.1",
+        "sourceWavSha256": "c8489718f4cb2e2aa3350114410b124d260720916db3007f50a3b54fc43609b8",
+        "transcript": "Key.",
+        "normalized": "key",
+        "exactWordMatch": true,
+        "calibratedConfidence": null
+      }
     },
     "encoding": {
       "format": "Ogg Vorbis",
@@ -1053,11 +1067,12 @@
       "compressionLevel": 0.5,
       "sampleRate": 24000,
       "channels": 1,
-      "sha256": "ffd7fb07c60044765671d2bf9da1971c80e2a14f0d9c29339a8d853932cb5d56",
-      "decodedFrames": 34200,
+      "sha256": "13f38af21e128281f8f3a92c24785862ec8cb7c68482322ca9ea389262e7872f",
+      "decodedFrames": 35400,
       "decodedFinite": true,
       "decodedNonSilent": true
-    }
+    },
+    "listeningReview": "Not human-reviewed. Independent ASR transcription matched the revised source WAV; this machine result does not establish full pronunciation quality or real-device output."
   },
   {
     "word": "phone",
@@ -2294,27 +2309,41 @@
       "locale": "en-US",
       "runtime": "kokoro-js@1.2.1",
       "text": "three",
-      "phonemes": "θɹˈiː",
+      "phonemes": "θɹˈiː.",
       "speed": 0.9,
       "sampleRate": 24000,
-      "generatedAt": "2026-12-05T13:32:13.539Z",
+      "generatedAt": "2026-12-05T13:38:18.233580Z",
       "inputMode": "explicit-phonemes",
-      "sourceWavSha256": "c72cb18254824dab1270975e7e028e0d35e4eadcc2046be79f08dc44885e60dc",
+      "sourceWavSha256": "422133b227c544f8cc3689512c752e2a26ee763f075600c09ef35c5febb3ead5",
       "courseIpa": "/θɹi/",
-      "phonemeReview": "Broad American IPA matches course entry after removing stress and optional vowel length; read locked to present tense."
+      "phonemeReview": "Course broad American IPA with stress and optional vowel length retained; a terminal period supplies a phrase boundary to the synthesizer.",
+      "timestampSource": "source WAV filesystem modification time"
     },
     "waveformCheck": {
-      "durationSeconds": 1.475,
-      "peak": 0.4449627101421356,
-      "rms": 0.060764862385833646,
-      "voicedFraction": 0.2895197740112994,
+      "durationSeconds": 1.5,
+      "peak": 0.4423409402370453,
+      "rms": 0.060550855273359176,
+      "voicedFraction": 0.3070555555555556,
       "finite": true,
       "noClipping": true
     },
     "pronunciationVerification": {
       "inputPhonemesVerified": true,
       "humanListeningVerified": false,
-      "method": "Explicit phonemes checked against course broad American IPA, stress and optional vowel length normalized; all phonemes exist in tokenizer vocabulary. Waveform measurements do not establish spoken pronunciation accuracy."
+      "method": "Explicit phonemes checked against course broad American IPA, stress and optional vowel length normalized; all phonemes exist in tokenizer vocabulary. Waveform measurements do not establish spoken pronunciation accuracy.",
+      "machineTranscription": {
+        "status": "transcription matched",
+        "scope": "Revised source WAV before Vorbis encoding; independent unprompted ASR, not human listening review.",
+        "model": "Xenova/whisper-tiny.en",
+        "revision": "79fb389fc764e7c395bd330e9531d9d32ada7049",
+        "dtype": "q8",
+        "runtime": "@huggingface/transformers@3.8.1",
+        "sourceWavSha256": "422133b227c544f8cc3689512c752e2a26ee763f075600c09ef35c5febb3ead5",
+        "transcript": "Three.",
+        "normalized": "three",
+        "exactWordMatch": true,
+        "calibratedConfidence": null
+      }
     },
     "encoding": {
       "format": "Ogg Vorbis",
@@ -2325,11 +2354,12 @@
       "compressionLevel": 0.5,
       "sampleRate": 24000,
       "channels": 1,
-      "sha256": "44c105b2be7ec5d0ceb9652ff26c3132f8c37f3ebbda729cc0cc619ca9b54724",
-      "decodedFrames": 35400,
+      "sha256": "1543cb59761ea474aec8e831f448c1f85cd942782614fd41d106a7d136e380eb",
+      "decodedFrames": 36000,
       "decodedFinite": true,
       "decodedNonSilent": true
-    }
+    },
+    "listeningReview": "Not human-reviewed. Independent ASR transcription matched the revised source WAV; this machine result does not establish full pronunciation quality or real-device output."
   },
   {
     "word": "four",

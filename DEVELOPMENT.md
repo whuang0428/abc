@@ -115,7 +115,7 @@ GitHub Actions 推送 `main` 后依次测试、构建和部署。仓库 [whuang0
 | V2 自动测试、构建、策略模拟 | 86/86 测试通过；构建与预算通过；360 局策略模拟完成 |
 | 120 词插图 | SVG 结构与像素尺寸检查通过；90 张新增总览已检查，原 30 张字节未改 |
 | 120 词语音与来源 | 59 个原始真人录音＋61 个本地合成 OGG；全部来源、容器、CRC、时长、哈希检查通过；独立解码为非静音 PCM 120/120 |
-| 线上文件一致性 | 待 V2 部署后核对 |
+| 线上文件一致性 | V2 提交 d5becf5 的 Pages 部署成功，263/263 线上文件 SHA-256 与构建一致；最终语音修正随后发布 |
 | 真实浏览器/平板横屏与触控 | 本次未实测；此前因控制通道超时由用户暂缓 |
 | 真实声音输出与逐词人工听审 | 用户已确认 read 现在时样例清楚；其余逐词听审和真实平板输出仍待验收 |
 | 儿童 V2 试玩与难度 | 待孩子试玩；此前 V1 反馈为本次改版依据 |
@@ -146,3 +146,11 @@ GitHub Actions 推送 `main` 后依次测试、构建和部署。仓库 [whuang0
 `python3 scripts/check-content-assets.py` 离线检查 120 张图片和音频来源、容器、Ogg CRC/WAV 帧数据、时长及 SHA-256。原 lemon/pink/orange 的 RIFF 总长度头比文件少 4 字节，但 PCM data 块完整；校验仅对保留的原始精确哈希容许此来源瑕疵，没有修改原音频。新合成语音固定使用 Kokoro 美式声音与显式音素，模型和一次性生成工具位于临时目录，正常构建和网页运行没有新增模型依赖。
 
 本地合成复现工具为 `scripts/generate-local-audio.mjs`：需要外部临时目录中的 kokoro-js@1.2.1、固定版本 ONNX 模型与声音文件；脚本校验模型/声音 SHA，离线生成到新的输出目录，不覆盖现有文件。再通过 `scripts/encode-synthesized-audio.py` 转 Vorbis 并更新来源记录。模型版本与实际生成输入见 `public/audio/synthetic-metadata.json`。普通 `npm ci/test/build` 无需这些一次性依赖。
+
+### 语音机器交叉检查与未完成人工验收
+
+固定 Whisper tiny.en 模型对原真人 59 词的无提示转写，严格文字一致为 50/59；对首轮合成 61 词为 26/61，fp32 复测为 25/61。数字与同音词写法会造成一部分差异；两组词表不同，不能把这些比例当发音合格率，也不能把全部差异一概当模型误报。用户实际试听确认 read 的现在时音频清楚，保留其原文件。
+
+另对 bed、book、glue、key、three、ship 做相同音素加终止句号的对照，只有 key、three 的机器识别改善，采用这两条候选做最小修正；其余四词未因缺乏证据而随意替换。重复三次后裁中间的实验未满足可靠静音边界条件，没有强行裁切。
+
+仍需优先人工核对的其他转写差异词：bed、boat、book、bus、clock、cup、eat、glove、glue、one、pen、plane、ship、sit、six、sofa、sun。其余未试听词也没有被标记为人工验收完成。当前自动检查能证明来源、音素输入、资源完整、可解码和页面行为；真实听感、自然度、重音及平板输出仍须实际验收。模型来源：[Xenova/whisper-tiny.en](https://huggingface.co/Xenova/whisper-tiny.en)，固定 revision `79fb389fc764e7c395bd330e9531d9d32ada7049`。

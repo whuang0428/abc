@@ -21,6 +21,7 @@ const MODEL = {
 };
 const RUNTIME = { 'kokoro-js': '1.2.1', '@huggingface/transformers': '3.8.1', phonemizer: '1.2.1' };
 const PHONEME_OVERRIDES = { door: 'dˈɔːɹ', four: 'fˈɔːɹ', read: 'ɹˈiːd' };
+const TERMINATED_WORDS = new Set(['key', 'three']);
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const broad = ipa => ipa.replace(/[\/ˈˌː]/g, '');
 const exists = async path => { try { await access(path); return true; } catch { return false; } };
@@ -83,8 +84,11 @@ async function main() {
   const vocabulary = JSON.parse(tokenizerBytes.toString()).model.vocab;
   const inputs = [];
   for (const word of words) {
-    const phonemes = PHONEME_OVERRIDES[word.id] ?? (await phonemize(word.english, 'en-us')).join(' ');
-    if (broad(phonemes) !== broad(word.ipa)) throw new Error(`Review pronunciation before generating ${word.id}: ${phonemes} vs ${word.ipa}`);
+    const pronunciation = PHONEME_OVERRIDES[word.id] ?? (await phonemize(word.english, 'en-us')).join(' ');
+    if (broad(pronunciation) !== broad(word.ipa)) throw new Error(`Review pronunciation before generating ${word.id}: ${pronunciation} vs ${word.ipa}`);
+    // A terminator improved these two short clips in the recorded comparison.
+    // Validate pronunciation first; metadata retains the actual model input.
+    const phonemes = pronunciation + (TERMINATED_WORDS.has(word.id) ? '.' : '');
     if ([...phonemes].some(symbol => !Object.hasOwn(vocabulary, symbol))) throw new Error(`Unsupported phoneme in ${word.id}`);
     inputs.push({ word, phonemes });
   }
