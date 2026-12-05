@@ -39,6 +39,7 @@ let tutorStep = -1;
 let collectionTheme = 'all';
 let savedSeconds = 0;
 let assetsReady = false;
+let battleSuspended = false;
 let session = { first: 0, assisted: 0, questions: 0, words: new Set<string>() };
 const entities = new Map<string, HTMLElement>();
 
@@ -118,8 +119,8 @@ function renderLearn(): void {
   learnReady = false;
   const currentToken = ++token;
   app.innerHTML = `<div class="site-wrap">${header(true)}<main class="learn-main"><div class="learn-heading"><span class="eyebrow">MEET YOUR NEW WORDS</span><h1>先和新单词打个招呼</h1><p>${currentLevel.title} · 学习时没有僵尸，放心慢慢听</p></div><div class="learn-card theme-${word.theme}"><div class="learn-picture">${wordImage(word, '', word.chinese)}<span class="word-number">${String(learnIndex + 1).padStart(2, '0')} / 05</span></div><div class="learn-copy"><span class="eyebrow">${themeNames[word.theme]}</span><h2>${word.english}</h2><p class="ipa">${word.ipa}</p><p class="translation">${word.chinese}</p><button class="button listen" data-action="learn-audio">${soundIcon} 再听一遍</button><span class="audio-status" id="learn-status">正在准备声音…</span></div></div><div class="learn-navigation"><div class="learning-dots">${currentWords.map((_, i) => `<span class="${i === learnIndex ? 'current' : i < learnIndex ? 'done' : ''}"></span>`).join('')}</div><button class="button primary" data-action="learn-next" disabled id="learn-next">${learnIndex === currentWords.length - 1 ? '认识啦，去布阵！' : '认识下一个'}</button></div></main>${footer()}</div>`;
-  void audio.say(word).then(() => {
-    if (token !== currentToken || view !== 'learn') return;
+  void audio.say(word).then(completed => {
+    if (!completed || token !== currentToken || view !== 'learn') return;
     learnReady = true;
     document.querySelector<HTMLButtonElement>('#learn-next')!.disabled = false;
     document.querySelector('#learn-status')!.textContent = '听到了吗？可以再听一次';
@@ -131,7 +132,7 @@ function renderLearn(): void {
 
 async function prepareBattle(): Promise<void> {
   leave(); view = 'battle';
-  assetsReady = false;
+  assetsReady = false; battleSuspended = false;
   battle = new Battle({ waves: reviewMode ? 4 : currentLevel.waves, slow: slowMode });
   deck = new QuestionDeck(currentWords, WORDS, progress);
   selectedPlant = 'shooter'; questionReady = false; feedbackRemaining = 0;
@@ -254,8 +255,8 @@ function nextQuestion(): void {
   question = deck.next(); questionReady = false; audioPlaying = true;
   renderQuestion();
   const qid = question.id; const currentToken = token;
-  void audio.say(question.word).then(() => {
-    if (token !== currentToken || question?.id !== qid) return;
+  void audio.say(question.word).then(completed => {
+    if (!completed || token !== currentToken || question?.id !== qid) return;
     questionReady = true; audioPlaying = false; renderQuestion();
   }).catch(() => { if (token === currentToken) audioFailure(); });
 }
@@ -281,15 +282,16 @@ async function answer(id: string): Promise<void> {
   persist(); renderQuestion();
   const currentToken = token;
   try {
-    await audio.say(q.word);
-    if (token !== currentToken || question !== q) return;
+    const completed = await audio.say(q.word);
+    if (!completed || token !== currentToken || question !== q) return;
     audioPlaying = false; questionReady = !q.answered; renderQuestion();
   } catch { if (token === currentToken) audioFailure(); }
 }
 
 function pause(): void {
-  if (view !== 'battle' || !battle || tutorStep >= 0 || ['won', 'lost'].includes(battle.state.phase)) return;
+  if (view !== 'battle' || !battle || tutorStep >= 0 || battle.state.phase === 'lost') return;
   if (battle.state.phase === 'ready' && !assetsReady) return;
+  battleSuspended = true;
   if (battle.state.phase === 'playing') battle.setPaused(true);
   token++;
   audio.stop(); audioPlaying = false;
@@ -305,16 +307,19 @@ async function resume(): Promise<void> {
   const stillCurrent = () => token === currentToken && view === 'battle' && battle === resumingBattle;
   try { await audio.unlock(); } catch { if (stillCurrent()) audioFailure(); return; }
   if (!stillCurrent()) return;
-  hideOverlay(); resumingBattle?.setPaused(false);
-  if (question && !question.answered) {
-    questionReady = false; audioPlaying = true; renderQuestion();
-    const q = question;
-    try { await audio.say(q.word); } catch { if (stillCurrent()) audioFailure(); return; }
-    if (stillCurrent() && q === question) { audioPlaying = false; questionReady = true; renderQuestion(); }
+  const q = question;
+  questionReady = false; audioPlaying = !!q;
+  hideOverlay(); battleSuspended = false; resumingBattle?.setPaused(false);
+  if (q) {
+    renderQuestion();
+    let completed: boolean;
+    try { completed = await audio.say(q.word); } catch { if (stillCurrent()) audioFailure(); return; }
+    if (completed && stillCurrent() && q === question) { audioPlaying = false; questionReady = !q.answered; renderQuestion(); }
   }
 }
 
 function audioFailure(): void {
+  battleSuspended = true;
   audioPlaying = false; questionReady = false;
   if (battle?.state.phase === 'playing') battle.setPaused(true);
   showOverlay(`<h2>让我们先找回声音</h2><p>声音暂时没有播放，花园已经暂停。点下面的按钮重试。</p><button class="button primary" data-action="resume">重试声音并继续</button><button class="button subtle" data-action="home">返回花园</button>`);
@@ -353,7 +358,7 @@ function toast(message: string): void {
 
 function checkOrientation(): void {
   const portrait = window.innerHeight > window.innerWidth;
-  if (view === 'battle' && portrait && battle?.state.phase === 'playing') pause();
+  if (view === 'battle' && portrait && !battleSuspended && battle && ['playing', 'won'].includes(battle.state.phase)) pause();
   document.querySelector('#rotate-notice')?.classList.toggle('visible', portrait);
 }
 
@@ -366,7 +371,12 @@ app.addEventListener('click', event => {
   else if (action === 'collection') collection();
   else if (action === 'parent') parent();
   else if (action === 'filter') { collectionTheme = id; collection(); }
-  else if (action === 'sound') { progress.sfx = !progress.sfx; audio.sfx = progress.sfx; persist(); if (view === 'home') home(); else if (view === 'collection') collection(); else if (view === 'parent') parent(); else toast(progress.sfx ? '游戏音效已开启' : '游戏音效已关闭，单词仍可点读'); }
+  else if (action === 'sound') {
+    progress.sfx = !progress.sfx; audio.sfx = progress.sfx; persist();
+    button.setAttribute('aria-label', `${progress.sfx ? '关闭' : '开启'}游戏音效`);
+    button.innerHTML = soundIcon + (progress.sfx ? '' : '<i class="muted-mark"></i>');
+    toast(progress.sfx ? '游戏音效已开启' : '游戏音效已关闭，单词仍可点读');
+  }
   else if (action === 'word-audio') { const w = byId.get(id); if (w && progress.seen.includes(id)) void audio.say(w).catch(() => toast('声音加载失败，请检查网络后再点一次')); }
   else if (action === 'learn-audio') { if (!learnReady) renderLearn(); else void audio.say(currentWords[learnIndex]).catch(() => toast('声音播放失败，请重试')); }
   else if (action === 'learn-next' && learnReady) { if (++learnIndex >= currentWords.length) void prepareBattle(); else renderLearn(); }
@@ -377,7 +387,7 @@ app.addEventListener('click', event => {
   else if (action === 'answer') void answer(id);
   else if (action === 'question-audio' && question && !question.answered && !audioPlaying && battle?.state.phase === 'playing') {
     const q = question; const currentToken = token; audioPlaying = true; questionReady = false; renderQuestion();
-    void audio.say(q.word).then(() => { if (token === currentToken && question === q) { audioPlaying = false; questionReady = true; renderQuestion(); } }).catch(() => { if (token === currentToken) audioFailure(); });
+    void audio.say(q.word).then(completed => { if (completed && token === currentToken && question === q) { audioPlaying = false; questionReady = true; renderQuestion(); } }).catch(() => { if (token === currentToken) audioFailure(); });
   }
   else if (action === 'select-plant' && plantUnlocked(id as PlantKind)) { selectedPlant = selectedPlant === id ? null : id as PlantKind; drawBattle(); }
   else if (action === 'plant' && battle && selectedPlant) {
@@ -401,7 +411,7 @@ app.addEventListener('click', event => {
 let previousTime = performance.now();
 function frame(now: number): void {
   const dt = Math.min(0.1, Math.max(0, (now - previousTime) / 1000)); previousTime = now;
-  if (view === 'battle' && battle) {
+  if (view === 'battle' && battle && !battleSuspended) {
     if (battle.state.phase === 'playing') {
       progress.seconds += dt; savedSeconds += dt;
       battle.update(dt);
@@ -414,7 +424,15 @@ function frame(now: number): void {
   }
   requestAnimationFrame(frame);
 }
-document.addEventListener('visibilitychange', () => { if (document.hidden) { if (view === 'battle') pause(); audio.stop(); persist(); } });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) return;
+  if (view === 'battle') pause();
+  if (view === 'learn' && !learnReady) {
+    token++;
+    document.querySelector('#learn-status')!.textContent = '声音已暂停，回来后点“再听一遍”继续';
+  }
+  audio.stop(); persist();
+});
 window.addEventListener('pagehide', persist);
 window.addEventListener('resize', checkOrientation);
 home(); requestAnimationFrame(frame);

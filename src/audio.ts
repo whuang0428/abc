@@ -4,7 +4,7 @@ export class AudioBus {
   private context: AudioContext | null = null;
   private buffers = new Map<string, AudioBuffer>();
   private current: AudioBufferSourceNode | null = null;
-  private pendingResolve: (() => void) | null = null;
+  private pendingResolve: ((completed: boolean) => void) | null = null;
   private gain: GainNode | null = null;
   private generation = 0;
   sfx = true;
@@ -19,7 +19,7 @@ export class AudioBus {
     await this.unlock();
     await Promise.all(words.map(async word => {
       if (this.buffers.has(word.id)) return;
-      const response = await fetch(`${import.meta.env.BASE_URL}${word.audio}`);
+      const response = await fetch(`${import.meta.env?.BASE_URL ?? './'}${word.audio}`);
       if (!response.ok) throw new Error(`单词 ${word.english} 的声音没有加载成功`);
       const decoded = await this.context!.decodeAudioData(await response.arrayBuffer());
       this.buffers.set(word.id, decoded);
@@ -40,15 +40,19 @@ export class AudioBus {
     }
     this.gain?.disconnect();
     this.gain = null;
-    this.pendingResolve?.();
+    this.pendingResolve?.(false);
     this.pendingResolve = null;
   }
 
-  async say(word: Word): Promise<void> {
+  async say(word: Word): Promise<boolean> {
     const generation = ++this.generation;
-    await this.prepare([word]);
-    if (generation !== this.generation) return;
     this.cancelCurrent();
+    try { await this.prepare([word]); }
+    catch (error) {
+      if (generation !== this.generation) return false;
+      throw error;
+    }
+    if (generation !== this.generation) return false;
     const context = this.context!;
     const source = context.createBufferSource();
     source.buffer = this.buffers.get(word.id)!;
@@ -57,12 +61,12 @@ export class AudioBus {
     this.gain = gain;
     source.connect(gain).connect(context.destination);
     this.current = source;
-    return new Promise<void>(resolve => {
+    return new Promise<boolean>(resolve => {
       this.pendingResolve = resolve;
       source.onended = () => {
         source.disconnect(); gain.disconnect();
         if (this.current === source) { this.current = null; this.pendingResolve = null; this.gain = null; }
-        resolve();
+        resolve(generation === this.generation);
       };
       source.start();
     });
