@@ -1,5 +1,8 @@
 import type { Word } from './content.ts';
 
+// Bump when replacing recordings at the same public paths so cached audio expires.
+const RECORDING_VERSION = 'commons-20261205';
+
 export class AudioBus {
   private context: AudioContext | null = null;
   private buffers = new Map<string, AudioBuffer>();
@@ -46,7 +49,7 @@ export class AudioBus {
   private async load(word: Word): Promise<void> {
     const controller = new AbortController();
     const decoded = await this.bounded((async () => {
-      const response = await fetch(`${import.meta.env?.BASE_URL ?? './'}${word.audio}`, { signal: controller.signal });
+      const response = await fetch(`${import.meta.env?.BASE_URL ?? './'}${word.audio}?v=${RECORDING_VERSION}`, { signal: controller.signal });
       if (!response.ok) throw new Error(`单词 ${word.english} 的声音没有加载成功`);
       return this.context!.decodeAudioData(await response.arrayBuffer());
     })(), () => controller.abort());

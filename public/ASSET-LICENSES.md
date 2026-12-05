@@ -2,9 +2,8 @@
 
 ## 单词发音
 
-本游戏混合使用开放许可真人录音与本地预生成的固定美式合成发音；浏览器内不运行语音合成模型，也不调用实时语音服务。
+本游戏全部单词发音使用开放许可真人录音，作为固定音频随网站托管；不使用合成发音或实时语音服务。
 真人录音来自 Wikimedia Commons，保留原始音频字节，仅改变本地文件名；未裁剪或变声，每个文件继续使用其原始许可。
-合成音频由本项目使用 Kokoro-82M 本地生成，并明确标为 synthetic。Apache-2.0 是模型权重许可，不把它冒称为 Commons 录音许可，也不替输出另作 CC0 承诺。模型、精确版本、声音、输入音素、生成及编码信息见逐词清单。
 机器核查包括：来源与许可元数据、音频容器、时长及 SHA-256；这不等同于已完成逐词人工听审。
 完整下载地址、文件名、校验值和时长见 `audio/sources.json`。
 原有 lemon、pink、orange 的 Commons WAV 总长度头比实际文件少 4 字节，PCM 数据块完整；保持原始字节，校验脚本按三个固定 SHA-256 明确记录例外。
@@ -70,75 +69,75 @@
 | sock | No machine-readable author provided. Dvortygirl assumed (based on copyright claims). | [File:En-us-sock.ogg](https://commons.wikimedia.org/wiki/File:En-us-sock.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
 | pants | Dvortygirl | [File:En-us-pants.ogg](https://commons.wikimedia.org/wiki/File:En-us-pants.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
 | sweater | Spacecat2 | [File:En-us-sweater.ogg](https://commons.wikimedia.org/wiki/File:En-us-sweater.ogg) | [Public domain](https://commons.wikimedia.org/wiki/Commons:Public_domain) |
-| glove | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| book | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| pen | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| pencil | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| bag | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| desk | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| chair | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| ruler | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| glue | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| paper | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| crayon | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| bed | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| door | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| window | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| table | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| lamp | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| sofa | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| clock | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| cup | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| key | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| phone | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| car | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| bus | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| bike | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| train | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| plane | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| boat | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| ship | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| truck | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| taxi | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| van | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| sun | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| moon | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| star | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| cloud | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| rain | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| snow | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| tree | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| flower | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| leaf | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| river | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| one | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| two | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| three | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| four | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| five | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| six | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| seven | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| eight | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| nine | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| ten | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| eat | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| drink | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| run | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| walk | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| jump | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| sit | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| sleep | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| read | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| write | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
-| swim | Local synthesis with Kokoro-82M (hexgrad; ONNX Community conversion) | [Kokoro fixed synthesis](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) | [Apache-2.0 (model)](https://www.apache.org/licenses/LICENSE-2.0) |
+| glove | Dvortygirl | [File:En-us-glove.ogg](https://commons.wikimedia.org/wiki/File:En-us-glove.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| book | Dvortygirl | [File:En-us-book.ogg](https://commons.wikimedia.org/wiki/File:En-us-book.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| pen | Dvortygirl | [File:En-us-pen.ogg](https://commons.wikimedia.org/wiki/File:En-us-pen.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| pencil | Dvortygirl | [File:En-us-pencil.ogg](https://commons.wikimedia.org/wiki/File:En-us-pencil.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| bag | Dvortygirl | [File:En-us-bag.ogg](https://commons.wikimedia.org/wiki/File:En-us-bag.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| desk | Dvortygirl | [File:En-us-desk.ogg](https://commons.wikimedia.org/wiki/File:En-us-desk.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| chair | Dvortygirl | [File:En-us-chair.ogg](https://commons.wikimedia.org/wiki/File:En-us-chair.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| ruler | Dvortygirl | [File:En-us-ruler.ogg](https://commons.wikimedia.org/wiki/File:En-us-ruler.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| glue | Dvortygirl | [File:En-us-glue.ogg](https://commons.wikimedia.org/wiki/File:En-us-glue.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| paper | Dvortygirl | [File:En-us-paper.ogg](https://commons.wikimedia.org/wiki/File:En-us-paper.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| crayon | Paul2520 | [File:En-us-crayon.ogg](https://commons.wikimedia.org/wiki/File:En-us-crayon.ogg) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0) |
+| bed | Dvortygirl | [File:En-us-bed.ogg](https://commons.wikimedia.org/wiki/File:En-us-bed.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| door | Dvortygirl | [File:En-us-door.ogg](https://commons.wikimedia.org/wiki/File:En-us-door.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| window | Dvortygirl | [File:En-us-window.ogg](https://commons.wikimedia.org/wiki/File:En-us-window.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| table | Dvortygirl | [File:En-us-table.ogg](https://commons.wikimedia.org/wiki/File:En-us-table.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| lamp | Dvortygirl | [File:En-us-lamp.ogg](https://commons.wikimedia.org/wiki/File:En-us-lamp.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| sofa | Dvortygirl | [File:En-us-sofa.ogg](https://commons.wikimedia.org/wiki/File:En-us-sofa.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| clock | Dvortygirl | [File:En-us-clock.ogg](https://commons.wikimedia.org/wiki/File:En-us-clock.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| cup | Dvortygirl | [File:En-us-cup.ogg](https://commons.wikimedia.org/wiki/File:En-us-cup.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| key | Dvortygirl | [File:En-us-key.ogg](https://commons.wikimedia.org/wiki/File:En-us-key.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| phone | Dvortygirl | [File:En-us-phone.ogg](https://commons.wikimedia.org/wiki/File:En-us-phone.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| car | Dvortygirl | [File:En-us-car.ogg](https://commons.wikimedia.org/wiki/File:En-us-car.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| bus | Dvortygirl | [File:En-us-bus.ogg](https://commons.wikimedia.org/wiki/File:En-us-bus.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| bike | Dvortygirl | [File:En-us-bike.ogg](https://commons.wikimedia.org/wiki/File:En-us-bike.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| train | Dvortygirl | [File:En-us-train.ogg](https://commons.wikimedia.org/wiki/File:En-us-train.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| plane | Dvortygirl | [File:En-us-plane.ogg](https://commons.wikimedia.org/wiki/File:En-us-plane.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| boat | Dvortygirl | [File:En-us-boat.ogg](https://commons.wikimedia.org/wiki/File:En-us-boat.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| ship | Dvortygirl | [File:En-us-ship.ogg](https://commons.wikimedia.org/wiki/File:En-us-ship.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| truck | Dvortygirl | [File:En-us-truck.ogg](https://commons.wikimedia.org/wiki/File:En-us-truck.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| taxi | Dvortygirl | [File:En-us-taxi.ogg](https://commons.wikimedia.org/wiki/File:En-us-taxi.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| van | Dvortygirl | [File:En-us-van.ogg](https://commons.wikimedia.org/wiki/File:En-us-van.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| sun | Dvortygirl | [File:En-us-sun.ogg](https://commons.wikimedia.org/wiki/File:En-us-Sun.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| moon | Dvortygirl | [File:En-us-moon.ogg](https://commons.wikimedia.org/wiki/File:En-us-moon.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| star | No machine-readable author provided. Dvortygirl assumed (based on copyright claims). | [File:En-us-star.ogg](https://commons.wikimedia.org/wiki/File:En-us-star.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| cloud | Dvortygirl | [File:En-us-cloud.ogg](https://commons.wikimedia.org/wiki/File:En-us-cloud.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| rain | Dvortygirl | [File:En-us-rain.ogg](https://commons.wikimedia.org/wiki/File:En-us-rain.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| snow | Dvortygirl | [File:En-us-snow.ogg](https://commons.wikimedia.org/wiki/File:En-us-snow.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| tree | Dvortygirl | [File:En-us-tree.ogg](https://commons.wikimedia.org/wiki/File:En-us-tree.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| flower | Dvortygirl | [File:En-us-flower.ogg](https://commons.wikimedia.org/wiki/File:En-us-flower.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| leaf | Dvortygirl | [File:En-us-leaf.ogg](https://commons.wikimedia.org/wiki/File:En-us-leaf.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| river | Dvortygirl | [File:En-us-river.ogg](https://commons.wikimedia.org/wiki/File:En-us-river.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| one | Dvortygirl | [File:En-us-one.ogg](https://commons.wikimedia.org/wiki/File:En-us-one.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| two | Dvortygirl | [File:En-us-two.ogg](https://commons.wikimedia.org/wiki/File:En-us-two.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| three | Dvortygirl | [File:En-us-three.ogg](https://commons.wikimedia.org/wiki/File:En-us-three.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| four | Dvortygirl | [File:En-us-four.ogg](https://commons.wikimedia.org/wiki/File:En-us-four.ogg) | [Public domain](https://commons.wikimedia.org/wiki/Commons:Public_domain) |
+| five | Dvortygirl | [File:En-us-five.ogg](https://commons.wikimedia.org/wiki/File:En-us-five.ogg) | [Public domain](https://commons.wikimedia.org/wiki/Commons:Public_domain) |
+| six | No machine-readable author provided. TheDaveRoss assumed (based on copyright claims). | [File:En-us-six.ogg](https://commons.wikimedia.org/wiki/File:En-us-six.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| seven | Dvortygirl | [File:En-us-seven.ogg](https://commons.wikimedia.org/wiki/File:En-us-seven.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| eight | recorded by TheDaveRoss | [File:En-us-eight.ogg](https://commons.wikimedia.org/wiki/File:En-us-eight.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| nine | No machine-readable author provided. TheDaveRoss assumed (based on copyright claims). | [File:En-us-nine.ogg](https://commons.wikimedia.org/wiki/File:En-us-nine.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| ten | No machine-readable author provided. TheDaveRoss assumed (based on copyright claims). | [File:En-us-ten.ogg](https://commons.wikimedia.org/wiki/File:En-us-ten.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| eat | Dvortygirl | [File:En-us-eat.ogg](https://commons.wikimedia.org/wiki/File:En-us-eat.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| drink | Dvortygirl | [File:En-us-drink.ogg](https://commons.wikimedia.org/wiki/File:En-us-drink.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| run | Dvortygirl | [File:En-us-run.ogg](https://commons.wikimedia.org/wiki/File:En-us-run.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| walk | Dvortygirl | [File:En-us-walk.ogg](https://commons.wikimedia.org/wiki/File:En-us-walk.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| jump | TreeMama | [File:En-us-jump.ogg](https://commons.wikimedia.org/wiki/File:En-us-jump.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| sit | Dvortygirl | [File:En-us-sit.ogg](https://commons.wikimedia.org/wiki/File:En-us-sit.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| sleep | Dvortygirl | [File:En-us-sleep.ogg](https://commons.wikimedia.org/wiki/File:En-us-sleep.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| read | Dvortygirl | [File:En-us-read.ogg](https://commons.wikimedia.org/wiki/File:En-us-read.ogg) | [Public domain](https://commons.wikimedia.org/wiki/Commons:Public_domain) |
+| write | Dvortygirl | [File:En-us-write.ogg](https://commons.wikimedia.org/wiki/File:En-us-write.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| swim | Dvortygirl | [File:En-us-swim.ogg](https://commons.wikimedia.org/wiki/File:En-us-swim.ogg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
 
 ## 音标
 
 词条使用美式英语宽式 IPA；对照各词 Wiktionary 的英语发音段落与所选录音。
 lemon 的录音标注为 New Jersey；orange 采用 Aquild 的 Pacific Northwest 录音及 /ˈoɹəndʒ/ 读法；black 的录音在 Wiktionary 标注为 US。
 pink 使用 Grendelkhan 的英语录音，独立地区口音核验仍需听审；其 /pɪŋk/ 是通行的英美宽式标音。
-read 使用现在时 /ɹid/；实际采用合成音频时，通过显式输入现在时音素固定读法，记录在 generation.phonemes；未使用的 Commons 候选文件不作为实际发音来源。
-真人录音的美式口音依据来源元数据；合成部分采用模型标注为美式的声线，并保留输入音素。逐词发音与真实设备播放仍需听审。
+read 使用现在时 /ɹid/；所选真人录音上传历史明确标注 read (present)。此前合成样例的试听结论不适用于替换后的真人文件。
+真人录音的美式口音依据来源元数据；逐词发音与真实设备播放仍需听审。
 音标用于辅助展示，不声称儿童已掌握音标。
 
 ## 原创图像

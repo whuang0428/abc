@@ -12,6 +12,7 @@ from html import unescape
 import argparse
 import io
 import json
+import math
 from pathlib import Path
 import re
 import struct
@@ -171,14 +172,60 @@ def synthetic_record(record: dict, output: Path) -> dict:
     return result
 
 
+def cached_original(word: str, title: str, info: dict, cache: Path, delay: float) -> bytes:
+    """Cache a verified Commons response; never reuse a game file as an original."""
+    original_url = info["url"].split("?", 1)[0]
+    if urlsplit(original_url).hostname != "upload.wikimedia.org":
+        raise ValueError(f"Unexpected original file host for {word}")
+    extension = Path(urlsplit(original_url).path).suffix.lower()
+    if extension not in {".ogg", ".wav"}:
+        raise ValueError(f"Unsupported original audio format for {word}: {extension}")
+    audio = cache / f"{word}{extension}"
+    receipt_path = cache / f"{word}{extension}.json"
+    expected = {"word": word, "originalTitle": title, "download": original_url,
+                "source": info["descriptionurl"]}
+    if receipt_path.exists():
+        receipt = json.loads(receipt_path.read_text())
+        if any(receipt.get(key) != value for key, value in expected.items()):
+            raise ValueError(f"Cached source changed for {word}; use a new --replacement-cache directory")
+        data = audio.read_bytes()
+        if receipt.get("sha256") != sha256(data).hexdigest() or receipt.get("bytes") != len(data):
+            raise ValueError(f"Cached original failed SHA-256 verification: {word}")
+        print(f"Using cached original: {word}", flush=True)
+    else:
+        time.sleep(delay)
+        data = get(original_url)
+        seconds = duration(data, extension)
+        if not 0.15 <= seconds <= 8:
+            raise ValueError(f"Unexpected pronunciation duration for {word}: {seconds}")
+        cache.mkdir(parents=True, exist_ok=True)
+        temporary = audio.with_suffix(audio.suffix + ".part")
+        temporary.write_bytes(data)
+        temporary.replace(audio)
+        receipt = {**expected, "sha256": sha256(data).hexdigest(), "bytes": len(data),
+                   "durationSeconds": seconds, "fetchedAt": int(time.time())}
+        temporary = receipt_path.with_suffix(receipt_path.suffix + ".part")
+        temporary.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n")
+        temporary.replace(receipt_path)
+        print(f"Cached original: {word} ({len(data)} bytes)", flush=True)
+    seconds = duration(data, extension)
+    if not 0.15 <= seconds <= 8 or receipt.get("durationSeconds") != seconds:
+        raise ValueError(f"Cached original has invalid duration: {word}")
+    return data
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--metadata-only", action="store_true", help="Regenerate attribution from cached metadata; do not download missing recordings.")
     parser.add_argument("--refresh-metadata", action="store_true", help="Refresh the selected Commons source metadata before downloading.")
     parser.add_argument("--download-delay", type=float, default=15, help="Seconds between new audio downloads (default: 15).")
+    parser.add_argument("--replace-synthetic", action="store_true", help="Replace every synthesized asset with its cached Commons source selection, staging all downloads before changing the game files.")
+    parser.add_argument("--replacement-cache", type=Path, default=Path("/private/tmp" if Path("/private/tmp").is_dir() else tempfile.gettempdir()) / f"word-garden-original-audio-{sha256(str(ROOT).encode()).hexdigest()[:12]}", help="Persistent original-audio download cache with URL/SHA-256 receipts (used by --replace-synthetic).")
     args = parser.parse_args()
-    if args.download_delay < 0:
-        parser.error("--download-delay must be non-negative")
+    if not math.isfinite(args.download_delay) or args.download_delay < 0:
+        parser.error("--download-delay must be finite and non-negative")
+    if args.replace_synthetic and (args.metadata_only or args.refresh_metadata):
+        parser.error("--replace-synthetic uses cached source metadata and cannot be combined with --metadata-only or --refresh-metadata")
     titles = {word: "File:" + OVERRIDES.get(word, f"En-us-{word}.ogg") for word in WORDS}
     output = ROOT / "public" / "audio"
     output.mkdir(parents=True, exist_ok=True)
@@ -194,10 +241,35 @@ def main() -> None:
             if protected:
                 raise ValueError(f"Refusing to replace an existing original recording: {item['word']}")
             synthetic[item["word"]] = item
+    # Snapshot the published files before lengthy downloads. A concurrent edit
+    # must stop replacement rather than silently overwriting someone else's work.
+    snapshot = {}
+    if args.replace_synthetic:
+        if set(synthetic) - {record["word"] for record in previous}:
+            raise ValueError("Replacement requires every synthesized asset in sources.json")
+        for path in (manifest_path, synthesis_path):
+            snapshot[path] = sha256(path.read_bytes()).hexdigest() if path.exists() else None
+        for record in previous:
+            path = ROOT / "public" / record["file"]
+            if path.parent != output or path.stem != record["word"]:
+                raise ValueError(f"Unexpected existing audio path: {record['word']}")
+            digest = sha256(path.read_bytes()).hexdigest()
+            if digest != record["sha256"]:
+                raise ValueError(f"Existing audio differs from its manifest: {record['word']}")
+            snapshot[path] = digest
+        if args.replacement_cache.resolve().is_relative_to((ROOT / "public").resolve()):
+            parser.error("--replacement-cache must be outside public so incomplete downloads are not published")
     metadata_path = output / "source-metadata.json"
     selected = json.loads(metadata_path.read_text())["sources"] if metadata_path.exists() else {}
     missing = [word for word, title in titles.items()
                if word not in synthetic and (args.refresh_metadata or selected.get(word, {}).get("title") != title)]
+    if args.replace_synthetic:
+        missing_sources = [word for word, title in titles.items()
+                           if selected.get(word, {}).get("title") != title
+                           or not selected.get(word, {}).get("imageinfo")]
+        if missing_sources:
+            raise ValueError(f"Replacement requires cached Commons metadata for: {', '.join(missing_sources)}")
+        snapshot[metadata_path] = sha256(metadata_path.read_bytes()).hexdigest()
     # Anonymous Commons queries accept at most 50 titles; leave room and persist
     # each successful batch so a later rate limit never discards downloaded work.
     for start in range(0, len(missing), 45):
@@ -219,7 +291,7 @@ def main() -> None:
     pages = {page["title"]: page for page in selected.values()}
 
     def download(word: str) -> dict:
-        if word in synthetic:
+        if word in synthetic and not args.replace_synthetic:
             return synthetic_record(synthetic[word], output)
         title = titles[word]
         page = pages[title]
@@ -238,7 +310,11 @@ def main() -> None:
             raise ValueError(f"Unsupported original audio format for {word}: {extension}")
         local_file = f"{word}{extension}"
         existing = output / local_file
-        if existing.exists():
+        if args.replace_synthetic and word in synthetic:
+            if synthetic[word]["file"] != f"audio/{local_file}":
+                raise ValueError(f"Replacement would change the course audio path: {word}")
+            data = cached_original(word, title, info, args.replacement_cache, args.download_delay)
+        elif existing.exists():
             data = existing.read_bytes()
         elif args.metadata_only:
             data = None
@@ -248,7 +324,7 @@ def main() -> None:
         seconds = duration(data, extension) if data is not None else None
         if seconds is not None and not 0.15 <= seconds <= 8:
             raise ValueError(f"Unexpected pronunciation duration for {word}: {seconds}")
-        if data is not None and not existing.exists():
+        if data is not None and not existing.exists() and not args.replace_synthetic:
             (output / local_file).write_bytes(data)
         artist = plain(meta.get("Artist", {}).get("value", ""))
         if word == "fish":
@@ -279,11 +355,49 @@ def main() -> None:
         return record
 
     manifest = [download(word) for word in WORDS]
+    if args.replace_synthetic:
+        replacements = {}
+        for record in manifest:
+            if record["word"] in synthetic:
+                target = ROOT / "public" / record["file"]
+                data = (args.replacement_cache / target.name).read_bytes()
+                if sha256(data).hexdigest() != record["sha256"]:
+                    raise ValueError(f"Cached audio changed during download: {record['word']}")
+                replacements[target] = data
+        for path, digest in snapshot.items():
+            current = sha256(path.read_bytes()).hexdigest() if path.exists() else None
+            if current != digest:
+                raise ValueError(f"File changed during download; no replacements applied: {path}")
+        # All downloads and records are now validated. Keep the previous assets
+        # and manifests in the cache as well as in Git for recovery.
+        backup = args.replacement_cache / "replaced-synthesis"
+        backup.mkdir(parents=True, exist_ok=True)
+        for path in (manifest_path, synthesis_path):
+            if path.exists():
+                target = backup / f"{sha256(path.read_bytes()).hexdigest()}-{path.name}"
+                if not target.exists():
+                    target.write_bytes(path.read_bytes())
+        for target, data in replacements.items():
+            if target.exists():
+                old = target.read_bytes()
+                saved = backup / f"{sha256(old).hexdigest()}-{target.name}"
+                if not saved.exists():
+                    saved.write_bytes(old)
+            temporary = target.with_suffix(target.suffix + ".part")
+            temporary.write_bytes(data)
+            temporary.replace(target)
+        synthesis_path.write_text("[]\n")
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+    has_synthesis = any(record.get("synthetic") for record in manifest)
+    introduction = ([
+        "本游戏混合使用开放许可真人录音与本地预生成的固定美式合成发音；浏览器内不运行语音合成模型，也不调用实时语音服务。",
+        "合成音频由本项目使用 Kokoro-82M 本地生成，并明确标为 synthetic。Apache-2.0 是模型权重许可，不把它冒称为 Commons 录音许可，也不替输出另作 CC0 承诺。模型、精确版本、声音、输入音素、生成及编码信息见逐词清单。",
+    ] if has_synthesis else [
+        "本游戏全部单词发音使用开放许可真人录音，作为固定音频随网站托管；不使用合成发音或实时语音服务。",
+    ])
     rows = ["# 素材来源与许可", "", "## 单词发音", "",
-            "本游戏混合使用开放许可真人录音与本地预生成的固定美式合成发音；浏览器内不运行语音合成模型，也不调用实时语音服务。",
+            *introduction,
             "真人录音来自 Wikimedia Commons，保留原始音频字节，仅改变本地文件名；未裁剪或变声，每个文件继续使用其原始许可。",
-            "合成音频由本项目使用 Kokoro-82M 本地生成，并明确标为 synthetic。Apache-2.0 是模型权重许可，不把它冒称为 Commons 录音许可，也不替输出另作 CC0 承诺。模型、精确版本、声音、输入音素、生成及编码信息见逐词清单。",
             "机器核查包括：来源与许可元数据、音频容器、时长及 SHA-256；这不等同于已完成逐词人工听审。",
             "完整下载地址、文件名、校验值和时长见 `audio/sources.json`。",
             "原有 lemon、pink、orange 的 Commons WAV 总长度头比实际文件少 4 字节，PCM 数据块完整；保持原始字节，校验脚本按三个固定 SHA-256 明确记录例外。", "",
@@ -296,8 +410,11 @@ def main() -> None:
              "词条使用美式英语宽式 IPA；对照各词 Wiktionary 的英语发音段落与所选录音。",
              "lemon 的录音标注为 New Jersey；orange 采用 Aquild 的 Pacific Northwest 录音及 /ˈoɹəndʒ/ 读法；black 的录音在 Wiktionary 标注为 US。",
              "pink 使用 Grendelkhan 的英语录音，独立地区口音核验仍需听审；其 /pɪŋk/ 是通行的英美宽式标音。",
-             "read 使用现在时 /ɹid/；实际采用合成音频时，通过显式输入现在时音素固定读法，记录在 generation.phonemes；未使用的 Commons 候选文件不作为实际发音来源。",
-             "真人录音的美式口音依据来源元数据；合成部分采用模型标注为美式的声线，并保留输入音素。逐词发音与真实设备播放仍需听审。",
+             ("read 使用现在时 /ɹid/；合成音频以显式输入音素固定读法，记录在 generation.phonemes。"
+              if next(record for record in manifest if record["word"] == "read").get("synthetic") else
+              "read 使用现在时 /ɹid/；所选真人录音上传历史明确标注 read (present)。此前合成样例的试听结论不适用于替换后的真人文件。"),
+             ("真人录音的美式口音依据来源元数据；合成部分采用模型标注为美式的声线，并保留输入音素。逐词发音与真实设备播放仍需听审。"
+              if has_synthesis else "真人录音的美式口音依据来源元数据；逐词发音与真实设备播放仍需听审。"),
              "音标用于辅助展示，不声称儿童已掌握音标。", "",
              "## 原创图像", "", "游戏像素图像由本项目绘制，未复制植物大战僵尸原作素材。", ""]
     (ROOT / "public" / "ASSET-LICENSES.md").write_text("\n".join(rows))

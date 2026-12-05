@@ -96,7 +96,7 @@ test('a word completes only after its source naturally ends and reuses its decod
   await audioReady();
   context.sources[1].finish();
   assert.equal(await replay, true);
-  assert.equal(requests.length, 1);
+  assert.deepEqual(requests, [`./${WORDS[0].audio}?v=commons-20261205`]);
 });
 
 test('stopping a playing word reports cancellation instead of completing its learning gate', async t => {
@@ -113,7 +113,7 @@ test('stopping a playing word reports cancellation instead of completing its lea
 test('stopping while loading prevents delayed playback after navigation', async t => {
   const { bus, context, responses } = setup(t);
   const response = deferred<Response>();
-  responses.set(`./${WORDS[0].audio}`, response.promise);
+  responses.set(`./${WORDS[0].audio}?v=commons-20261205`, response.promise);
   const playback = bus.say(WORDS[0]);
   await audioReady();
   bus.stop();
@@ -127,7 +127,7 @@ test('rapid word changes stop the old word immediately and only play the latest 
   const first = bus.say(WORDS[0]);
   await audioReady();
   const delayedResponse = deferred<Response>();
-  responses.set(`./${WORDS[1].audio}`, delayedResponse.promise);
+  responses.set(`./${WORDS[1].audio}?v=commons-20261205`, delayedResponse.promise);
   const second = bus.say(WORDS[1]);
   assert.equal(context.sources[0].stopped, true);
   assert.equal(await first, false);
@@ -144,10 +144,10 @@ test('rapid word changes stop the old word immediately and only play the latest 
 
 test('an active load failure rejects but a superseded failure remains cancelled', async t => {
   const { bus, context, responses } = setup(t);
-  responses.set(`./${WORDS[0].audio}`, Promise.resolve(new Response(null, { status: 503 })));
+  responses.set(`./${WORDS[0].audio}?v=commons-20261205`, Promise.resolve(new Response(null, { status: 503 })));
   await assert.rejects(bus.say(WORDS[0]), /声音没有加载成功/);
   const response = deferred<Response>();
-  responses.set(`./${WORDS[1].audio}`, response.promise);
+  responses.set(`./${WORDS[1].audio}?v=commons-20261205`, response.promise);
   const cancelled = bus.say(WORDS[1]);
   await audioReady();
   bus.stop();
@@ -159,7 +159,7 @@ test('an active load failure rejects but a superseded failure remains cancelled'
 test('overlapping preload and rapid replays share one download and one decode', async t => {
   const { bus, context, requests, responses } = setup(t);
   const response = deferred<Response>();
-  responses.set(`./${WORDS[0].audio}`, response.promise);
+  responses.set(`./${WORDS[0].audio}?v=commons-20261205`, response.promise);
   const preload = bus.prepare([WORDS[0], WORDS[0]]);
   const playback = Array.from({ length: 20 }, () => bus.say(WORDS[0]));
   await audioReady();
@@ -176,13 +176,13 @@ test('an unresponsive load times out, aborts the request and permits a fresh ret
   const { bus, context, responses, requests, signals } = setup(t);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const delayed = deferred<Response>();
-  responses.set(`./${WORDS[0].audio}`, delayed.promise);
+  responses.set(`./${WORDS[0].audio}?v=commons-20261205`, delayed.promise);
   const failed = assert.rejects(bus.say(WORDS[0]), /超时/);
   await audioReady();
   t.mock.timers.tick(15_000);
   await failed;
   assert.equal(signals[0]?.aborted, true);
-  responses.delete(`./${WORDS[0].audio}`);
+  responses.delete(`./${WORDS[0].audio}?v=commons-20261205`);
   const retry = bus.say(WORDS[0]);
   await audioReady();
   assert.equal(requests.length, 2);
@@ -235,7 +235,7 @@ test('system audio interruption rejects the active word and a user retry can com
 test('interruption while loading never starts an inaudible source in a suspended context', async t => {
   const { bus, context, responses } = setup(t);
   const response = deferred<Response>();
-  responses.set(`./${WORDS[0].audio}`, response.promise);
+  responses.set(`./${WORDS[0].audio}?v=commons-20261205`, response.promise);
   const interrupted = assert.rejects(bus.say(WORDS[0]), /系统暂停/);
   await audioReady();
   context.state = 'suspended';

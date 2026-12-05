@@ -103,35 +103,24 @@ def main():
     require(len(fetch.WORDS) == len(expected) == 120, 'Expected 120 unique curriculum IDs')
     require(len(manifest) == 120 and {item['word'] for item in manifest} == expected, 'Attribution must cover exactly 120 unique words')
     require(set(metadata) == expected, 'Original source metadata must cover all 120 words')
+    require(json.loads((public / 'audio' / 'synthetic-metadata.json').read_text()) == [], 'Retired synthesis metadata must stay empty')
     word_pictures = public / 'assets' / 'words'
     require({path.stem for path in word_pictures.glob('*.svg')} == expected, 'Word pictures must match the curriculum exactly')
     total_bytes = 0
     for item in manifest:
         word = item['word']
-        if item.get('synthetic') is True:
-            generation = item['generation']
-            require(item['sourceKind'] == 'local-synthesis', f'{word}: missing synthetic source kind')
-            require(item['license'] == 'Apache-2.0 (model)' and item['outputUsage'].strip(), f'{word}: distinguish model license from generated output')
-            require(item['source'] == f"https://huggingface.co/{generation['model']}", f'{word}: incorrect synthesis source')
-            require(item['downloadVerified'] is False, f'{word}: synthesized audio is not an original download')
-            require(generation['locale'] == 'en-US' and generation['text'] == word, f'{word}: incorrect generation locale/text')
-            require(bool(generation['phonemes']) and generation['inputMode'] in ('phonemes', 'explicit-phonemes'), f'{word}: missing explicit synthesis phonemes')
-            require(len(generation['revision']) == 40 and all(c in '0123456789abcdef' for c in generation['revision']), f'{word}: unpinned model revision')
-            for key in ['modelSha256', 'voiceSha256', 'sourceWavSha256']:
-                require(len(generation[key]) == 64 and all(c in '0123456789abcdef' for c in generation[key]), f'{word}: missing real generation hashes')
-            require(bool(generation['voice']) and bool(generation['runtime']), f'{word}: incomplete voice/runtime provenance')
-            extension = Path(item['file']).suffix.lower()
-        else:
-            source = metadata[word]
-            info = source['imageinfo'][0]
-            ext = info['extmetadata']
-            require(item['originalTitle'] == source['title'], f'{word}: source title mismatch')
-            require(item['source'] == info['descriptionurl'], f'{word}: source attribution mismatch')
-            require(item['license'] == ext['LicenseShortName']['value'] and item['license'] in ALLOWED_LICENSES, f'{word}: unsupported or mismatched license')
-            require(urlsplit(item['source']).hostname == 'commons.wikimedia.org', f'{word}: unexpected source host')
-            require(item['download'] == info['url'].split('?', 1)[0] and urlsplit(item['download']).hostname == 'upload.wikimedia.org', f'{word}: unexpected original URL')
-            require(item['downloadVerified'] is True, f'{word}: original download not verified')
-            extension = Path(urlsplit(item['download']).path).suffix.lower()
+        require(item.get('synthetic') is False, f'{word}: synthesized pronunciation is not approved')
+        require(item['sourceKind'] == 'human-recording', f'{word}: expected an original human recording')
+        source = metadata[word]
+        info = source['imageinfo'][0]
+        ext = info['extmetadata']
+        require(item['originalTitle'] == source['title'], f'{word}: source title mismatch')
+        require(item['source'] == info['descriptionurl'], f'{word}: source attribution mismatch')
+        require(item['license'] == ext['LicenseShortName']['value'] and item['license'] in ALLOWED_LICENSES, f'{word}: unsupported or mismatched license')
+        require(urlsplit(item['source']).hostname == 'commons.wikimedia.org', f'{word}: unexpected source host')
+        require(item['download'] == info['url'].split('?', 1)[0] and urlsplit(item['download']).hostname == 'upload.wikimedia.org', f'{word}: unexpected original URL')
+        require(item['downloadVerified'] is True, f'{word}: original download not verified')
+        extension = Path(urlsplit(item['download']).path).suffix.lower()
         require(bool(item['author'].strip()) and urlsplit(item['licenseUrl']).scheme == 'https', f'{word}: missing author/license URL')
         require(extension in ('.ogg', '.wav'), f'{word}: unsupported format')
         require(item['file'] == f'audio/{word}{extension}', f'{word}: unexpected local path')
@@ -151,8 +140,6 @@ def main():
         ET.parse(public / 'assets' / f'{tool}.svg')
     read = next(item for item in manifest if item['word'] == 'read')
     require(read['pronunciationEvidence']['ipa'] == '/ɹid/' and 'present' in read['pronunciationEvidence']['note'].lower(), 'Missing read present-tense evidence')
-    if read.get('synthetic'):
-        require('i' in read['generation']['phonemes'] and 'ɛ' not in read['generation']['phonemes'], 'Incorrect read synthesis phonemes')
     print(json.dumps({'words': 120, 'pictures': 120, 'audioFiles': 120, 'humanRecordings': sum(not item.get('synthetic', False) for item in manifest), 'synthesized': sum(bool(item.get('synthetic')) for item in manifest), 'audioBytes': total_bytes, 'verification': 'source, license, container, CRC/frame length, duration, SHA-256', 'knownOriginalContainerQuirks': 'lemon/pink/orange: original RIFF total-size field is 4 bytes short; full PCM data and exact source hashes retained', 'listeningAndRealDeviceOutput': 'not verified by this check'}, ensure_ascii=False, indent=2))
 
 
