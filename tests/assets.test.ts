@@ -1,0 +1,98 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { preloadImages } from '../src/assets.ts';
+
+class FakeImage {
+  onload: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  src = '';
+  naturalWidth = 0;
+  cancelled = false;
+  removeAttribute(name: string) { assert.equal(name, 'src'); this.src = ''; this.cancelled = true; }
+  finish() { this.naturalWidth = 64; this.onload?.(); }
+}
+
+function setup(t: { after: (fn: () => void) => void }) {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'Image');
+  const created: FakeImage[] = [];
+  Object.defineProperty(globalThis, 'Image', {
+    configurable: true, writable: true,
+    value: class extends FakeImage { constructor() { super(); created.push(this); } },
+  });
+  t.after(() => {
+    if (descriptor) Object.defineProperty(globalThis, 'Image', descriptor);
+    else Reflect.deleteProperty(globalThis, 'Image');
+  });
+  return created;
+}
+
+test('image preloading waits for actual load and shares concurrent and successful URLs', async t => {
+  const created = setup(t);
+  let ready = false;
+  const first = preloadImages(['test/shared.svg', 'test/shared.svg']).then(() => { ready = true; });
+  const second = preloadImages(['test/shared.svg']);
+  assert.equal(created.length, 1);
+  assert.equal(ready, false);
+  assert.equal(created[0].src, 'test/shared.svg');
+  created[0].finish();
+  await Promise.all([first, second]);
+  assert.equal(ready, true);
+  assert.equal(created[0].onload, null);
+  assert.equal(created[0].onerror, null);
+  await preloadImages(['test/shared.svg']);
+  assert.equal(created.length, 1);
+});
+
+test('failed image loads reject all waiters and permit a fresh retry', async t => {
+  const created = setup(t);
+  const first = assert.rejects(preloadImages(['test/retry.svg']), /加载失败/);
+  const second = assert.rejects(preloadImages(['test/retry.svg']), /加载失败/);
+  assert.equal(created.length, 1);
+  created[0].onerror?.();
+  await Promise.all([first, second]);
+  assert.equal(created[0].cancelled, true);
+  assert.equal(created[0].onload, null);
+  const retry = preloadImages(['test/retry.svg']);
+  assert.equal(created.length, 2);
+  created[1].finish();
+  await retry;
+});
+
+test('image timeout cancels the request and a late callback cannot complete or replace its retry', async t => {
+  const created = setup(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const failed = assert.rejects(preloadImages(['test/timeout.svg']), /超时/);
+  const lateLoad = created[0].onload!;
+  t.mock.timers.tick(15_000);
+  await failed;
+  assert.equal(created[0].cancelled, true);
+  assert.equal(created[0].src, '');
+  assert.equal(created[0].onload, null);
+  assert.equal(created[0].onerror, null);
+  let ready = false;
+  const retry = preloadImages(['test/timeout.svg']).then(() => { ready = true; });
+  assert.equal(created.length, 2);
+  created[0].naturalWidth = 64;
+  lateLoad();
+  await Promise.resolve();
+  assert.equal(ready, false);
+  created[1].finish();
+  await retry;
+  assert.equal(ready, true);
+  await preloadImages(['test/timeout.svg']);
+  assert.equal(created.length, 2);
+});
+
+test('all requested images must load and zero-width results are treated as failures', async t => {
+  const created = setup(t);
+  const failed = assert.rejects(preloadImages(['test/good.svg', 'test/empty.svg']), /无法显示/);
+  assert.equal(created.length, 2);
+  created[0].finish();
+  created[1].onload?.();
+  await failed;
+  const retry = preloadImages(['test/good.svg', 'test/empty.svg']);
+  assert.equal(created.length, 3);
+  created[2].finish();
+  await retry;
+  await preloadImages([]);
+});

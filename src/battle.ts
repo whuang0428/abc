@@ -67,7 +67,7 @@ export class Battle {
   private readonly answeredQuestions = new Set<string>();
 
   constructor(options: { waves: number; slow?: boolean }) {
-    if (!Number.isInteger(options.waves) || options.waves < 1) {
+    if (!Number.isSafeInteger(options.waves) || options.waves < 1) {
       throw new RangeError('A battle must have a positive integer wave count.');
     }
     this.state = {
@@ -108,6 +108,7 @@ export class Battle {
 
   plant(kind: PlantKind, row: number, col: number): boolean {
     const { state } = this;
+    if (!Object.hasOwn(PLANT_RULES, kind)) return false;
     const rule = PLANT_RULES[kind];
     if (state.phase !== 'ready' && state.phase !== 'playing') return false;
     if (!rule || !Number.isInteger(row) || !Number.isInteger(col)) return false;
@@ -120,7 +121,7 @@ export class Battle {
   }
 
   shoot(questionId: string): boolean {
-    if (!this.canAsk || !questionId.trim() || this.answeredQuestions.has(questionId)) return false;
+    if (!this.canAsk || typeof questionId !== 'string' || !questionId.trim() || this.answeredQuestions.has(questionId)) return false;
     this.answeredQuestions.add(questionId);
     this.state.shots += 1;
     for (const plant of this.state.plants) {
@@ -188,34 +189,38 @@ export class Battle {
 
   private advanceProjectiles(dt: number): void {
     const { state } = this;
-    const remaining: Projectile[] = [];
+    let remaining = 0;
+    let killed = false;
     for (const pea of state.projectiles) {
       const endX = pea.x + PROJECTILE_SPEED * dt;
-      const target = state.zombies
-        .filter((zombie) => zombie.hp > 0 && zombie.row === pea.row
-          && zombie.x >= pea.x - 0.25 && zombie.x <= endX + 0.25)
-        .sort((a, b) => a.x - b.x)[0];
+      let target: Zombie | undefined;
+      for (const zombie of state.zombies) {
+        if (zombie.hp > 0 && zombie.row === pea.row && zombie.x >= pea.x - 0.25
+          && zombie.x <= endX + 0.25 && (!target || zombie.x < target.x)) target = zombie;
+      }
       if (target) {
         target.hp -= 1;
+        killed ||= target.hp === 0;
       } else if (endX < PROJECTILE_EXIT_X) {
         pea.x = endX;
-        remaining.push(pea);
+        state.projectiles[remaining++] = pea;
       }
     }
-    state.projectiles = remaining;
-    state.zombies = state.zombies.filter((zombie) => zombie.hp > 0);
+    state.projectiles.length = remaining;
+    if (killed) state.zombies = state.zombies.filter(zombie => zombie.hp > 0);
   }
 
   private advanceZombies(dt: number): void {
     const { state } = this;
     const distance = WALK_SPEED * (state.slow ? 0.75 : 1) * dt;
+    let destroyed = false;
     for (const zombie of state.zombies) {
       const nextX = zombie.x - distance;
-      const blocker = state.plants
-        .filter((plant) => plant.hp > 0 && plant.row === zombie.row
-          && plant.col - PLANT_EDGE <= zombie.x + EPSILON
-          && plant.col + PLANT_EDGE >= nextX - EPSILON)
-        .sort((a, b) => b.col - a.col)[0];
+      let blocker: Plant | undefined;
+      for (const plant of state.plants) {
+        if (plant.hp > 0 && plant.row === zombie.row && plant.col - PLANT_EDGE <= zombie.x + EPSILON
+          && plant.col + PLANT_EDGE >= nextX - EPSILON && (!blocker || plant.col > blocker.col)) blocker = plant;
+      }
       if (blocker) {
         zombie.x = Math.min(zombie.x, blocker.col + PLANT_EDGE);
         if (zombie.targetId !== blocker.id) {
@@ -225,6 +230,7 @@ export class Battle {
         zombie.biteElapsed += dt;
         if (zombie.biteElapsed + EPSILON >= BITE_INTERVAL) {
           blocker.hp -= 1;
+          destroyed ||= blocker.hp === 0;
           zombie.biteElapsed = Math.max(0, zombie.biteElapsed - BITE_INTERVAL);
         }
       } else {
@@ -237,7 +243,7 @@ export class Battle {
         break;
       }
     }
-    state.plants = state.plants.filter((plant) => plant.hp > 0);
+    if (destroyed) state.plants = state.plants.filter(plant => plant.hp > 0);
   }
 
   private spawnWave(): void {

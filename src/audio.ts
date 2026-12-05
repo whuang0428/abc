@@ -3,27 +3,54 @@ import type { Word } from './content.ts';
 export class AudioBus {
   private context: AudioContext | null = null;
   private buffers = new Map<string, AudioBuffer>();
+  private loading = new Map<string, Promise<void>>();
   private current: AudioBufferSourceNode | null = null;
-  private pendingResolve: ((completed: boolean) => void) | null = null;
+  private pending: { resolve: (completed: boolean) => void; reject: (error: unknown) => void } | null = null;
   private gain: GainNode | null = null;
   private generation = 0;
   sfx = true;
 
   async unlock(): Promise<void> {
-    this.context ??= new AudioContext();
-    if (this.context.state !== 'running') await this.context.resume();
+    if (!this.context || this.context.state === 'closed') {
+      const context = this.context = new AudioContext();
+      context.onstatechange = () => {
+        if (this.context === context && this.current && context.state !== 'running') {
+          this.fail(new Error('声音被系统暂停，请点击重试'));
+        }
+      };
+    }
+    if (this.context.state !== 'running') await this.bounded(this.context.resume());
     if (this.context.state !== 'running') throw new Error('请点击按钮开启声音');
   }
 
   async prepare(words: Word[]): Promise<void> {
     await this.unlock();
-    await Promise.all(words.map(async word => {
+    await Promise.all(words.map(word => {
       if (this.buffers.has(word.id)) return;
-      const response = await fetch(`${import.meta.env?.BASE_URL ?? './'}${word.audio}`);
-      if (!response.ok) throw new Error(`单词 ${word.english} 的声音没有加载成功`);
-      const decoded = await this.context!.decodeAudioData(await response.arrayBuffer());
-      this.buffers.set(word.id, decoded);
+      if (!this.loading.has(word.id)) {
+        this.loading.set(word.id, this.load(word).finally(() => this.loading.delete(word.id)));
+      }
+      return this.loading.get(word.id);
     }));
+  }
+
+  private async bounded<T>(operation: Promise<T>, abort?: () => void): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([operation, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => { abort?.(); reject(new Error('声音准备超时，请检查网络后重试')); }, 15_000);
+      })]);
+    } finally { clearTimeout(timer); }
+  }
+
+  private async load(word: Word): Promise<void> {
+    const controller = new AbortController();
+    const decoded = await this.bounded((async () => {
+      const response = await fetch(`${import.meta.env?.BASE_URL ?? './'}${word.audio}`, { signal: controller.signal });
+      if (!response.ok) throw new Error(`单词 ${word.english} 的声音没有加载成功`);
+      return this.context!.decodeAudioData(await response.arrayBuffer());
+    })(), () => controller.abort());
+    this.buffers.set(word.id, decoded);
   }
 
   stop(): void {
@@ -40,8 +67,15 @@ export class AudioBus {
     }
     this.gain?.disconnect();
     this.gain = null;
-    this.pendingResolve?.(false);
-    this.pendingResolve = null;
+    this.pending?.resolve(false);
+    this.pending = null;
+  }
+
+  private fail(error: unknown): void {
+    const pending = this.pending;
+    this.pending = null;
+    this.cancelCurrent();
+    pending?.reject(error);
   }
 
   async say(word: Word): Promise<boolean> {
@@ -54,6 +88,7 @@ export class AudioBus {
     }
     if (generation !== this.generation) return false;
     const context = this.context!;
+    if (context.state !== 'running') throw new Error('声音被系统暂停，请点击重试');
     const source = context.createBufferSource();
     source.buffer = this.buffers.get(word.id)!;
     const gain = context.createGain();
@@ -61,14 +96,14 @@ export class AudioBus {
     this.gain = gain;
     source.connect(gain).connect(context.destination);
     this.current = source;
-    return new Promise<boolean>(resolve => {
-      this.pendingResolve = resolve;
+    return new Promise<boolean>((resolve, reject) => {
+      this.pending = { resolve, reject };
       source.onended = () => {
         source.disconnect(); gain.disconnect();
-        if (this.current === source) { this.current = null; this.pendingResolve = null; this.gain = null; }
+        if (this.current === source) { this.current = null; this.pending = null; this.gain = null; }
         resolve(generation === this.generation);
       };
-      source.start();
+      try { source.start(); } catch (error) { this.fail(error); }
     });
   }
 
@@ -84,6 +119,7 @@ export class AudioBus {
       gain.gain.exponentialRampToValueAtTime(0.055, start + 0.01);
       gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.14);
       oscillator.connect(gain).connect(context.destination);
+      oscillator.onended = () => { oscillator.disconnect(); gain.disconnect(); };
       oscillator.start(start); oscillator.stop(start + 0.15);
     });
   }

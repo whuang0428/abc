@@ -81,3 +81,60 @@ test('corrupt or incompatible saves are preserved; valid saves restore and write
   assert.equal(saveProgress({ getItem: () => null, setItem: () => { throw new Error('Quota'); } }, p), false);
   assert.ok(STORAGE_KEY.includes('word-garden'));
 });
+
+test('duplicate, inconsistent and unsafe save data is rejected without overwriting the original', () => {
+  const p = freshProgress(); p.seen = ['cat']; recordFirstChoice(p, 'cat', true, 100);
+  const malformed = [
+    '',
+    JSON.stringify({ ...p, seen: ['cat', 'cat'] }),
+    JSON.stringify({ ...p, completed: [1, 1] }),
+    JSON.stringify({ ...p, completed: [2] }),
+    JSON.stringify({ ...p, seen: [] }),
+    JSON.stringify({ ...p, seconds: Number.MAX_SAFE_INTEGER + 1 }),
+    JSON.stringify({ ...p, stats: { cat: { ...p.stats.cat, attempts: Number.MAX_SAFE_INTEGER + 1 } } }),
+  ];
+  for (const raw of malformed) {
+    let writes = 0;
+    const storage = { getItem: () => raw, setItem: () => { writes++; } };
+    assert.equal(loadProgress(storage, new Set(WORDS.map(w => w.id))).status, 'corrupt', raw);
+    assert.equal(writes, 0);
+    assert.equal(storage.getItem(), raw);
+  }
+});
+
+test('stale sessions cannot overwrite newer progress or resurrect externally deleted saves', () => {
+  let raw: string | null = null, writes = 0;
+  const storage = { getItem: () => raw, setItem: (_key: string, value: string) => { raw = value; writes++; } };
+  const ids = new Set(WORDS.map(w => w.id));
+  const first = loadProgress(storage, ids).progress;
+  const stale = loadProgress(storage, ids).progress;
+  first.seen.push('cat');
+  assert.equal(saveProgress(storage, first), true);
+  const updated = raw;
+  stale.seen.push('dog');
+  assert.equal(saveProgress(storage, stale), false);
+  assert.equal(raw, updated);
+  const fresh = loadProgress(storage, ids).progress;
+  fresh.seen.push('dog');
+  assert.equal(saveProgress(storage, fresh), true);
+  first.seen.push('rabbit');
+  assert.equal(saveProgress(storage, first), false, 'Reloading another object must not refresh an old object\'s snapshot');
+  assert.equal(saveProgress(storage, fresh), true);
+  assert.equal(writes, 2, 'An unchanged snapshot need not be rewritten');
+  raw = null;
+  assert.equal(saveProgress(storage, fresh), false);
+  assert.equal(raw, null);
+  let copied: string | null = null;
+  const destination = { getItem: () => copied, setItem: (_key: string, value: string) => { copied = value; } };
+  assert.equal(saveProgress(destination, fresh), true, 'Saving to another storage preserves the existing API');
+  assert.equal(loadProgress(destination, ids).status, 'ok');
+});
+
+test('statistics stop at the safe integer limit rather than writing unrepresentable counts', () => {
+  const p = freshProgress(); p.seen = ['cat'];
+  p.stats.cat = { attempts: Number.MAX_SAFE_INTEGER, firstCorrect: 0, assisted: 0, lastPracticed: 100, needsReview: true };
+  recordFirstChoice(p, 'cat', true, 200);
+  assert.equal(p.stats.cat.attempts, Number.MAX_SAFE_INTEGER);
+  assert.equal(p.stats.cat.firstCorrect, 0);
+  assert.equal(p.stats.cat.lastPracticed, 100);
+});

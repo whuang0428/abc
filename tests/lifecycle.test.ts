@@ -1,159 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { stripTypeScriptTypes } from 'node:module';
-import { runInNewContext } from 'node:vm';
-import { Battle, PLANT_RULES } from '../src/battle.ts';
-import { WORDS, LEVELS } from '../src/content.ts';
-import type { Word } from '../src/content.ts';
-import { QuestionDeck, eligibleReviewWords } from '../src/questions.ts';
-import type { Question } from '../src/questions.ts';
-import * as progressModule from '../src/progress.ts';
-import type { Progress } from '../src/progress.ts';
-
-// These substitutes cover event/lifecycle contracts only. They do not emulate
-// browser layout, AudioContext, or sound output; those need separate checks.
-class ElementStub {
-  attributes: Record<string, string> = {};
-  dataset: Record<string, string> = {};
-  style: Record<string, string> = {};
-  disabled = false;
-  className = '';
-  textContent = '';
-  private markup = '';
-  private classes = new Set<string>();
-  listeners = new Map<string, (event: { target: ElementStub }) => void>();
-  onMarkup?: (html: string) => void;
-  classList = {
-    add: (name: string) => { this.classes.add(name); },
-    remove: (name: string) => { this.classes.delete(name); },
-    contains: (name: string) => this.classes.has(name) || this.className.split(' ').includes(name),
-    toggle: (name: string, enabled: boolean) => { if (enabled) this.classes.add(name); else this.classes.delete(name); },
-  };
-  get innerHTML(): string { return this.markup; }
-  set innerHTML(value: string) { this.markup = value; this.onMarkup?.(value); }
-  setAttribute(name: string, value: string): void { this.attributes[name] = value; }
-  getAttribute(name: string): string | null { return this.attributes[name] ?? null; }
-  closest(): ElementStub { return this; }
-  querySelector(): null { return null; }
-  append(_element: ElementStub): void { /* Rendered entities are outside these assertions. */ }
-  remove(): void { /* Visual transition cleanup does not drive game state. */ }
-  addEventListener(type: string, listener: (event: { target: ElementStub }) => void): void { this.listeners.set(type, listener); }
-}
-
-class DocumentStub {
-  hidden = false;
-  app = new ElementStub();
-  ids = new Map<string, ElementStub>();
-  actions = new Map<string, ElementStub>();
-  listeners = new Map<string, () => void>();
-  constructor() {
-    // Only index IDs and action buttons, preserving rendered disabled/ARIA attributes.
-    this.app.onMarkup = html => {
-      this.ids.clear(); this.actions.clear();
-      for (const match of html.matchAll(/<[a-z][\w-]*\b([^>]*)>/gi)) {
-        const attributes: Record<string, string> = {};
-        for (const attr of match[1].matchAll(/([\w-]+)(?:="([^"]*)")?/g)) attributes[attr[1]] = attr[2] ?? '';
-        if (!attributes.id && !attributes['data-action']) continue;
-        const element = new ElementStub();
-        element.attributes = attributes;
-        element.disabled = 'disabled' in attributes;
-        element.className = attributes.class ?? '';
-        for (const [key, value] of Object.entries(attributes)) if (key.startsWith('data-')) element.dataset[key.slice(5)] = value;
-        if (attributes.id) this.ids.set(attributes.id, element);
-        if (attributes['data-action']) this.actions.set(attributes['data-action'], element);
-      }
-    };
-  }
-  querySelector(selector: string): ElementStub | null {
-    if (selector === '#app') return this.app;
-    if (selector.startsWith('#')) return this.ids.get(selector.slice(1)) ?? null;
-    if (selector === '.overlay-backdrop') {
-      const overlay = this.ids.get('overlay-root');
-      return overlay?.innerHTML.includes('overlay-backdrop') ? overlay : null;
-    }
-    return null;
-  }
-  querySelectorAll(): ElementStub[] { return []; }
-  createElement(): ElementStub { return new ElementStub(); }
-  addEventListener(type: string, listener: () => void): void { this.listeners.set(type, listener); }
-  click(action: string): void {
-    const button = this.actions.get(action);
-    assert.ok(button, `Expected rendered ${action} button`);
-    this.app.listeners.get('click')!({ target: button });
-  }
-  visibility(hidden: boolean): void { this.hidden = hidden; this.listeners.get('visibilitychange')!(); }
-}
-
-class ControlledAudio {
-  sfx = true;
-  spoken: string[] = [];
-  private pending: { resolve: (completed: boolean) => void; reject: (error: Error) => void } | null = null;
-  async unlock(): Promise<void> {}
-  async prepare(): Promise<void> {}
-  effect(): void {}
-  say(word: Word): Promise<boolean> {
-    this.stop();
-    this.spoken.push(word.id);
-    return new Promise((resolve, reject) => { this.pending = { resolve, reject }; });
-  }
-  stop(): void { const pending = this.pending; this.pending = null; pending?.resolve(false); }
-  finish(): void { assert.ok(this.pending, 'Expected active pronunciation'); const pending = this.pending; this.pending = null; pending.resolve(true); }
-  fail(): void { assert.ok(this.pending, 'Expected active pronunciation'); const pending = this.pending; this.pending = null; pending.reject(new Error('Test playback failure')); }
-}
-
-interface MainState {
-  view: string;
-  learnReady: boolean;
-  learnIndex: number;
-  audioPlaying: boolean;
-  questionReady: boolean;
-  battle: Battle | null;
-  question: Question | null;
-  progress: Progress;
-}
-interface MainHarness {
-  audio: ControlledAudio;
-  openLevel(id: number): Promise<void>;
-  begin(): void;
-  answer(id: string): Promise<void>;
-  pause(): void;
-  resume(): Promise<void>;
-  frame(now: number): void;
-  state(): MainState;
-}
-
-const source = stripTypeScriptTypes(readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8')
-  .replace(/^import[^\n]*\n/gm, '').replace('import.meta.env.BASE_URL', "'./'"));
-const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
-
-function createHarness() {
-  const document = new DocumentStub();
-  const initial = progressModule.freshProgress();
-  initial.tutorialDone = true;
-  const saved = new Map([[progressModule.STORAGE_KEY, JSON.stringify(initial)]]);
-  const localStorage = { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => { saved.set(key, value); } };
-  const api = runInNewContext(`${source}\n({ audio, openLevel, begin, answer, pause, resume, frame,
-    state: () => ({ view, learnReady, learnIndex, audioPlaying, questionReady, battle, question, progress }) })`, {
-    ...progressModule, WORDS, LEVELS, Battle, PLANT_RULES, QuestionDeck, eligibleReviewWords,
-    AudioBus: ControlledAudio, document, localStorage, HTMLButtonElement: ElementStub,
-    window: { innerWidth: 1024, innerHeight: 600, addEventListener: () => {} },
-    performance: { now: () => 0 }, requestAnimationFrame: () => {}, setTimeout: () => 0,
-  }, { filename: 'main-lifecycle-test.js' }) as MainHarness;
-  let now = 0;
-  const frames = (count: number) => { for (let i = 0; i < count; i++) api.frame(now += 100); };
-  const startBattle = async () => {
-    await api.openLevel(1);
-    for (let i = 0; i < 5; i++) {
-      api.audio.finish(); await flush();
-      document.click('learn-next'); await flush();
-    }
-    assert.equal(api.state().view, 'battle');
-    api.begin(); api.audio.finish(); await flush();
-    assert.equal(api.state().questionReady, true);
-  };
-  return { api, document, saved, frames, startBattle };
-}
+import { createHarness, flush } from './helpers/game-harness.ts';
+import { STORAGE_KEY } from '../src/progress.ts';
 
 test('backgrounding an unfinished lesson does not unlock Next until a complete replay', async () => {
   const { api, document } = createHarness();
@@ -250,13 +98,139 @@ test('sound preference updates the learning-page button and saved value immediat
   document.click('sound');
   assert.equal(button.getAttribute('aria-label'), '开启游戏音效');
   assert.match(button.innerHTML, /muted-mark/);
-  assert.equal(JSON.parse(saved.get(progressModule.STORAGE_KEY)!).sfx, false);
+  assert.equal(JSON.parse(saved.get(STORAGE_KEY)!).sfx, false);
   assert.equal(api.audio.sfx, false);
   assert.equal(api.state().view, 'learn');
   document.click('sound');
   assert.equal(button.getAttribute('aria-label'), '关闭游戏音效');
   assert.doesNotMatch(button.innerHTML, /muted-mark/);
-  assert.equal(JSON.parse(saved.get(progressModule.STORAGE_KEY)!).sfx, true);
+  assert.equal(JSON.parse(saved.get(STORAGE_KEY)!).sfx, true);
   api.audio.finish(); await flush();
   assert.equal(api.state().learnReady, true, 'Changing effects must not interrupt the word pronunciation');
+});
+
+test('home, teaching, ready and paused screens do not schedule simulation frames', async () => {
+  const { api, raf, frames, prepareBattle } = createHarness();
+  assert.equal(raf.size, 0);
+  await api.openLevel(1);
+  assert.equal(raf.size, 0);
+  await prepareBattle();
+  assert.equal(raf.size, 0);
+  api.begin();
+  assert.equal(raf.size, 1);
+  api.audio.finish(); await flush();
+  frames(5);
+  assert.equal(raf.size, 1, 'A running game owns one frame callback');
+  api.pause();
+  assert.equal(raf.size, 0);
+  const elapsed = api.state().battle!.state.elapsed;
+  frames(600);
+  assert.equal(api.state().battle!.state.elapsed, elapsed);
+  const resuming = api.resume(); await flush(); api.audio.finish(); await resuming;
+  assert.equal(raf.size, 1);
+  api.home();
+  assert.equal(raf.size, 0);
+});
+
+test('repeated Begin does not replace an active question or start another loop', async () => {
+  const { api, raf, startBattle } = createHarness();
+  await startBattle();
+  const question = api.state().question;
+  const plays = api.audio.spoken.length;
+  api.begin(); api.begin();
+  assert.equal(api.state().question, question);
+  assert.equal(api.audio.spoken.length, plays);
+  assert.equal(raf.size, 1);
+});
+
+test('orientation changes during a delayed audio unlock cannot resume the battle', async () => {
+  const { api, window, dispatch, raf, startBattle } = createHarness();
+  await startBattle(); api.pause();
+  let unlock!: () => void;
+  api.audio.unlockGate = new Promise(resolve => { unlock = resolve; });
+  const resuming = api.resume();
+  window.innerWidth = 600; window.innerHeight = 1024; dispatch('resize');
+  unlock(); await resuming;
+  assert.equal(api.state().battle!.state.phase, 'paused');
+  assert.equal(raf.size, 0);
+  assert.equal(api.state().audioPlaying, false);
+});
+
+test('another tab changing storage pauses this tab and blocks stale writes', async () => {
+  const h = createHarness();
+  await h.startBattle();
+  const oldValue = h.saved.get(STORAGE_KEY)!;
+  const newValue = JSON.stringify({ ...JSON.parse(oldValue), sfx: false });
+  h.dispatch('storage', { storageArea: {}, key: STORAGE_KEY, oldValue, newValue });
+  assert.equal(h.api.state().battle!.state.phase, 'playing', 'Session storage is unrelated');
+  h.saved.set(STORAGE_KEY, newValue);
+  const writes = h.storageWrites();
+  h.dispatch('storage', { storageArea: h.localStorage, key: STORAGE_KEY, oldValue, newValue });
+  assert.equal(h.api.state().battle!.state.phase, 'paused');
+  assert.equal(h.raf.size, 0);
+  assert.match(h.document.ids.get('overlay-root')!.innerHTML, /另一页面更新了进度/);
+  await h.api.resume(); h.frames(600);
+  assert.equal(h.storageWrites(), writes);
+  assert.equal(h.saved.get(STORAGE_KEY), newValue);
+  assert.equal(h.raf.size, 0);
+
+  const cleared = createHarness(); await cleared.startBattle();
+  cleared.dispatch('storage', { storageArea: cleared.localStorage, key: null, oldValue: null, newValue: null });
+  assert.equal(cleared.api.state().battle!.state.phase, 'paused', 'localStorage.clear also conflicts');
+  assert.equal(cleared.raf.size, 0);
+});
+
+test('overlay and portrait input cannot plant behind the blocking notice', async () => {
+  const h = createHarness(); await h.prepareBattle();
+  const original = structuredClone(h.api.state().battle!.state);
+  h.api.pause(); h.document.click('plant', '0,1');
+  assert.deepEqual(h.api.state().battle!.state, original);
+  await h.api.resume();
+  h.window.innerWidth = 600; h.window.innerHeight = 1024; h.dispatch('resize');
+  h.document.click('plant', '0,1'); h.api.begin();
+  assert.deepEqual(h.api.state().battle!.state, original);
+  h.window.innerWidth = 1024; h.window.innerHeight = 600; h.dispatch('resize');
+  h.document.click('plant', '0,1');
+  assert.equal(h.api.state().battle!.state.plants.length, 4);
+  assert.equal(h.api.state().battle!.state.sun, 0);
+});
+
+test('a missing lesson picture blocks Next and a successful retry restores the lesson', async () => {
+  const h = createHarness();
+  h.images.gate = Promise.reject(new Error('Test missing picture'));
+  await h.api.openLevel(1); await flush();
+  assert.equal(h.api.state().learnReady, false);
+  assert.equal(h.document.ids.get('learn-next')!.disabled, true);
+  assert.match(h.document.ids.get('learn-status')!.textContent, /图片/);
+  h.images.gate = null;
+  h.document.click('learn-audio');
+  h.api.audio.finish(); await flush();
+  assert.equal(h.document.ids.get('learn-next')!.disabled, false);
+  assert.equal(h.api.state().learnReady, true);
+});
+
+test('battle pictures must finish loading before Begin, including recovery after a failure', async () => {
+  const h = createHarness();
+  await h.api.openLevel(1);
+  let rejectImages!: (error: Error) => void;
+  for (let i = 0; i < 5; i++) {
+    h.api.audio.finish(); await flush();
+    if (i === 4) h.images.gate = new Promise((_resolve, reject) => { rejectImages = reject; });
+    h.document.click('learn-next'); await flush();
+  }
+  h.api.begin();
+  assert.equal(h.api.state().battle!.state.phase, 'ready');
+  assert.equal(h.api.state().question, null);
+  assert.equal(h.raf.size, 0);
+  rejectImages(new Error('Test battle image failure')); await flush();
+  assert.match(h.document.ids.get('overlay-root')!.innerHTML, /图片/);
+  h.api.begin();
+  assert.equal(h.api.state().battle!.state.phase, 'ready');
+  h.images.gate = null;
+  h.document.click('retry-load'); await flush();
+  h.api.begin();
+  assert.equal(h.api.state().battle!.state.phase, 'playing');
+  assert.equal(h.raf.size, 1);
+  assert.ok(h.api.state().question);
+  h.api.home();
 });

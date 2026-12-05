@@ -4,9 +4,11 @@ import type { Word, Level } from './content.ts';
 import { Battle, PLANT_RULES } from './battle.ts';
 import type { PlantKind } from './battle.ts';
 import { AudioBus } from './audio.ts';
+import { BattleRenderer } from './renderer.ts';
+import { preloadImages } from './assets.ts';
 import { QuestionDeck, eligibleReviewWords } from './questions.ts';
 import type { Question } from './questions.ts';
-import { freshProgress, loadProgress, saveProgress, markSeen, recordFirstChoice, recordAssistedCompletion, completeLevel } from './progress.ts';
+import { freshProgress, loadProgress, saveProgress, markSeen, recordFirstChoice, recordAssistedCompletion, completeLevel, STORAGE_KEY } from './progress.ts';
 import type { Progress } from './progress.ts';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
@@ -14,7 +16,7 @@ const base = import.meta.env.BASE_URL;
 const byId = new Map(WORDS.map(w => [w.id, w]));
 const audio = new AudioBus();
 let progress: Progress = freshProgress();
-let storageStatus: 'ok' | 'corrupt' | 'unavailable' = 'ok';
+let storageStatus: 'ok' | 'corrupt' | 'unavailable' | 'conflict' = 'ok';
 try { ({ progress, status: storageStatus } = loadProgress(localStorage, new Set(byId.keys()))); }
 catch { storageStatus = 'unavailable'; }
 audio.sfx = progress.sfx;
@@ -41,7 +43,7 @@ let savedSeconds = 0;
 let assetsReady = false;
 let battleSuspended = false;
 let session = { first: 0, assisted: 0, questions: 0, words: new Set<string>() };
-const entities = new Map<string, HTMLElement>();
+let renderer: BattleRenderer | null = null;
 
 const asset = (name: string) => `${base}assets/${name}.svg`;
 const picture = (word: Word) => `${base}${word.image}`;
@@ -61,7 +63,8 @@ function persist(): void {
 }
 
 function saveMessage(): string {
-  return storageStatus === 'corrupt' ? '原存档无法读取，已保留。本次为临时游玩，进度不会覆盖原记录。' :
+  return storageStatus === 'conflict' ? '另一页面已更新记录。请刷新此页载入最新进度，本页已停止保存，避免覆盖。' :
+    storageStatus === 'corrupt' ? '原存档无法读取，已保留。本次为临时游玩，进度不会覆盖原记录。' :
     storageStatus === 'unavailable' ? '浏览器暂时无法保存，本次进度只在当前页面保留。' : '';
 }
 
@@ -75,13 +78,14 @@ function footer(): string {
 }
 
 function leave(): void {
+  stopLoop();
   token++;
   audio.stop();
   if (battle?.state.phase === 'playing') battle.setPaused(true);
   persist();
   question = null;
   audioPlaying = false;
-  entities.clear();
+  renderer?.dispose(); renderer = null;
 }
 
 function home(): void {
@@ -99,6 +103,7 @@ function home(): void {
 }
 
 async function openLevel(id: number, review = false, slow = false): Promise<void> {
+  if (!LEVELS.some(level => level.id === id)) return;
   if (!review && id > 1 && !progress.completed.includes(id - 1) && !progress.completed.includes(id)) return;
   leave();
   currentLevel = LEVELS.find(l => l.id === id) ?? LEVELS[0];
@@ -119,14 +124,15 @@ function renderLearn(): void {
   learnReady = false;
   const currentToken = ++token;
   app.innerHTML = `<div class="site-wrap">${header(true)}<main class="learn-main"><div class="learn-heading"><span class="eyebrow">MEET YOUR NEW WORDS</span><h1>先和新单词打个招呼</h1><p>${currentLevel.title} · 学习时没有僵尸，放心慢慢听</p></div><div class="learn-card theme-${word.theme}"><div class="learn-picture">${wordImage(word, '', word.chinese)}<span class="word-number">${String(learnIndex + 1).padStart(2, '0')} / 05</span></div><div class="learn-copy"><span class="eyebrow">${themeNames[word.theme]}</span><h2>${word.english}</h2><p class="ipa">${word.ipa}</p><p class="translation">${word.chinese}</p><button class="button listen" data-action="learn-audio">${soundIcon} 再听一遍</button><span class="audio-status" id="learn-status">正在准备声音…</span></div></div><div class="learn-navigation"><div class="learning-dots">${currentWords.map((_, i) => `<span class="${i === learnIndex ? 'current' : i < learnIndex ? 'done' : ''}"></span>`).join('')}</div><button class="button primary" data-action="learn-next" disabled id="learn-next">${learnIndex === currentWords.length - 1 ? '认识啦，去布阵！' : '认识下一个'}</button></div></main>${footer()}</div>`;
-  void audio.say(word).then(completed => {
+  void Promise.all([preloadImages([picture(word)]), audio.say(word)]).then(([, completed]) => {
     if (!completed || token !== currentToken || view !== 'learn') return;
     learnReady = true;
     document.querySelector<HTMLButtonElement>('#learn-next')!.disabled = false;
     document.querySelector('#learn-status')!.textContent = '听到了吗？可以再听一次';
   }).catch(() => {
     if (token !== currentToken || view !== 'learn') return;
-    document.querySelector('#learn-status')!.textContent = '声音没有准备好，请点击“再听一遍”重试';
+    audio.stop();
+    document.querySelector('#learn-status')!.textContent = '图片或声音没有准备好，请点击“再听一遍”重试';
   });
 }
 
@@ -140,14 +146,18 @@ async function prepareBattle(): Promise<void> {
   const currentToken = token;
   showOverlay(`<span class="eyebrow">PACKING YOUR ADVENTURE</span><h2>植物伙伴正在集合</h2><p>准备图片和单词声音…</p><div class="loading-plants">${image('shooter')}${image('sunflower')}${image('wall')}</div>`);
   try {
-    await audio.prepare(WORDS.filter(w => progress.seen.includes(w.id) || currentWords.includes(w)));
+    const words = WORDS.filter(w => progress.seen.includes(w.id) || currentWords.includes(w));
+    await Promise.all([
+      audio.prepare(words),
+      preloadImages([...words.map(picture), ...['shooter', 'sunflower', 'wall', 'zombie', 'sun'].map(asset)]),
+    ]);
     if (token !== currentToken || view !== 'battle') return;
     assetsReady = true;
     hideOverlay();
     if (!progress.tutorialDone) { tutorStep = 0; renderTutorial(); }
   } catch {
     if (token !== currentToken || view !== 'battle') return;
-    showOverlay(`<h2>声音还没准备好</h2><p>请检查网络，再试一次。准备好之前不会出现僵尸。</p><button class="button primary" data-action="retry-load">重新加载</button><button class="button subtle" data-action="home">返回花园</button>`);
+    showOverlay(`<h2>图片或声音还没准备好</h2><p>请检查网络，再试一次。准备好之前不会出现僵尸。</p><button class="button primary" data-action="retry-load">重新加载</button><button class="button subtle" data-action="home">返回花园</button>`);
   }
 }
 
@@ -161,14 +171,19 @@ function renderBattle(): void {
     <div class="battle-layout"><aside class="plant-tray"><span class="tray-title">植物伙伴</span>${(['shooter', 'sunflower', 'wall'] as PlantKind[]).map(kind => `<button class="plant-card ${selectedPlant === kind ? 'selected' : ''} ${plantUnlocked(kind) ? '' : 'unavailable'}" data-action="select-plant" data-id="${kind}" ${plantUnlocked(kind) ? '' : 'disabled'}>${image(kind)}<strong>${plantNames[kind]}</strong><span>${plantUnlocked(kind) ? image('sun') + PLANT_RULES[kind].cost : '第 ' + (kind === 'sunflower' ? 1 : 2) + ' 关后解锁'}</span></button>`).join('')}<small>点植物，再点空格</small></aside>
     <section class="board-wrap"><div class="board-caption"><span id="battle-tip">每条路都有射手，再添一位伙伴吧</span><span>HOME <i>│</i> GARDEN</span></div><div class="battle-board" id="battle-board"><div class="board-tiles">${Array.from({ length: 18 }, (_, i) => { const row = Math.floor(i / 6), col = i % 6; return col < 5 ? `<button class="plant-slot" data-action="plant" data-id="${row},${col}" aria-label="第${row + 1}路第${col + 1}格种植"><span>＋</span></button>` : '<div class="entry-path"></div>'; }).join('')}</div><div class="battle-entities" id="battle-entities" aria-hidden="true"></div><div class="fence-edge"></div></div><div class="board-bottom"><span>${image('sun')} 每 15 秒自动获得阳光</span><span>答对一个词 · 全体射手齐射</span></div></section></div>
     <section class="question-panel" id="question-panel"><div class="ready-illustration">${image('seed')}</div><div class="ready-copy"><span class="eyebrow">READY, LITTLE GARDENER?</span><h2>你的植物准备好了！</h2><p>看图片，听声音，选对单词就能发射弹药。</p></div><button class="button primary large" data-action="begin">开始守护</button></section><div id="overlay-root"></div><div class="rotate-notice" id="rotate-notice">${image('leaf')}<h2>把平板横过来</h2><p>横屏才能看见完整花园。游戏已暂停。</p></div><p id="save-warning" class="save-warning" role="status">${saveMessage()}</p></main>`;
-  entities.clear(); drawBattle(); checkOrientation();
+  renderer = new BattleRenderer(document, image); drawBattle(); checkOrientation();
 }
 
 function showOverlay(html: string): void {
   const root = document.querySelector('#overlay-root');
   if (root) root.innerHTML = `<div class="overlay-backdrop"><section class="modal" role="dialog" aria-modal="true">${html}</section></div>`;
+  document.querySelectorAll<HTMLElement>('.play-header, .battle-layout, .question-panel').forEach(element => { element.inert = true; });
+  root?.querySelector<HTMLButtonElement>('button')?.focus();
 }
-function hideOverlay(): void { const root = document.querySelector('#overlay-root'); if (root) root.innerHTML = ''; }
+function hideOverlay(): void {
+  const root = document.querySelector('#overlay-root'); if (root) root.innerHTML = '';
+  document.querySelectorAll<HTMLElement>('.play-header, .battle-layout, .question-panel').forEach(element => { element.inert = false; });
+}
 
 function renderTutorial(): void {
   if (tutorStep === 0) {
@@ -185,61 +200,15 @@ function renderTutorial(): void {
 }
 
 function drawBattle(): void {
-  if (!battle || view !== 'battle') return;
-  const state = battle.state;
-  const layer = document.querySelector<HTMLElement>('#battle-entities'); if (!layer) return;
-  const alive = new Set<string>();
-  const put = (id: string, kind: string, row: number, x: number, hp?: number, maxHp?: number, biting = false) => {
-    alive.add(id);
-    let element = entities.get(id);
-    if (!element) {
-      element = document.createElement('div'); element.className = `entity ${kind === 'zombie' ? 'zombie' : kind === 'pea' ? 'pea' : 'plant'}`;
-      element.innerHTML = kind === 'pea' ? '' : `${image(kind)}<span class="health-bar"><i></i></span>`;
-      layer.append(element); entities.set(id, element);
-    }
-    element.style.left = `${(x + 0.5) / 6 * 100}%`;
-    element.style.top = `${(row + 0.5) / 3 * 100}%`;
-    element.classList.toggle('biting', biting);
-    const bar = element.querySelector<HTMLElement>('.health-bar i');
-    if (bar && hp !== undefined && maxHp) bar.style.width = `${Math.max(0, hp) / maxHp * 100}%`;
-    if (hp !== undefined) {
-      if (element.dataset.hp && hp < Number(element.dataset.hp)) {
-        element.classList.add('hit');
-        const hitElement = element;
-        setTimeout(() => hitElement.classList.remove('hit'), 250);
-      }
-      element.dataset.hp = String(hp);
-    }
-  };
-  for (const p of state.plants) put(p.id, p.kind, p.row, p.col, p.hp, PLANT_RULES[p.kind].hp);
-  for (const z of state.zombies) put(z.id, 'zombie', z.row, z.x, z.hp, 3, Boolean(z.targetId));
-  for (const p of state.projectiles) put(p.id, 'pea', p.row, p.x);
-  for (const [id, element] of entities) if (!alive.has(id)) {
-    if (element.classList.contains('pea')) element.remove();
-    else { element.classList.add('departed'); setTimeout(() => element.remove(), 300); }
-    entities.delete(id);
-  }
-  document.querySelector('#sun-count')!.textContent = String(state.sun);
-  document.querySelector('#wave-label')!.textContent = state.phase === 'ready' ? '准备防线' : `第 ${state.wave} / ${state.totalWaves} 波`;
-  document.querySelector<HTMLElement>('#wave-fill')!.style.width = `${state.wave / state.totalWaves * 100}%`;
-  document.querySelectorAll<HTMLButtonElement>('.plant-card').forEach(button => {
-    const kind = button.dataset.id as PlantKind;
-    button.classList.toggle('selected', selectedPlant === kind);
-    button.classList.toggle('too-expensive', state.sun < PLANT_RULES[kind].cost);
-  });
-  document.querySelectorAll<HTMLElement>('.plant-slot').forEach(slot => {
-    const [row, col] = slot.dataset.id!.split(',').map(Number);
-    slot.classList.toggle('occupied', state.plants.some(p => p.row === row && p.col === col));
-    slot.classList.toggle('can-plant', selectedPlant !== null && state.sun >= PLANT_RULES[selectedPlant].cost);
-  });
-  document.querySelector('#battle-board')?.classList.toggle('frozen', state.phase !== 'playing');
+  if (battle && view === 'battle') renderer?.draw(battle.state, selectedPlant, battleSuspended);
 }
 
 function begin(): void {
-  if (!battle || !assetsReady || tutorStep >= 0 || document.querySelector('.overlay-backdrop')) return;
+  if (!battle || battle.state.phase !== 'ready' || !assetsReady || tutorStep >= 0 || document.hidden || window.innerHeight > window.innerWidth || document.querySelector('.overlay-backdrop')) return;
   battle.start();
   document.querySelector('#battle-tip')!.textContent = '慢慢听，选对单词就能保护花园';
   nextQuestion();
+  startLoop();
 }
 
 function renderQuestion(): void {
@@ -252,13 +221,18 @@ function renderQuestion(): void {
 
 function nextQuestion(): void {
   if (!battle?.canAsk || !deck) return;
-  question = deck.next(); questionReady = false; audioPlaying = true;
-  renderQuestion();
-  const qid = question.id; const currentToken = token;
-  void audio.say(question.word).then(completed => {
-    if (!completed || token !== currentToken || question?.id !== qid) return;
-    questionReady = true; audioPlaying = false; renderQuestion();
-  }).catch(() => { if (token === currentToken) audioFailure(); });
+  question = deck.next();
+  void playQuestion(question);
+}
+
+async function playQuestion(q: Question): Promise<void> {
+  const currentToken = token;
+  questionReady = false; audioPlaying = true; renderQuestion();
+  try {
+    const completed = await audio.say(q.word);
+    if (!completed || token !== currentToken || question !== q) return;
+    audioPlaying = false; questionReady = !q.answered; renderQuestion();
+  } catch { if (token === currentToken && question === q) audioFailure(); }
 }
 
 async function answer(id: string): Promise<void> {
@@ -271,7 +245,6 @@ async function answer(id: string): Promise<void> {
     q.firstRecorded = true; session.questions++; session.words.add(q.word.id);
     if (correct) session.first++;
   }
-  questionReady = false; audioPlaying = true;
   if (correct) {
     q.answered = true; feedbackRemaining = 1.4;
     if (q.wrongIds.length) { recordAssistedCompletion(progress, q.word.id); session.assisted++; }
@@ -279,53 +252,49 @@ async function answer(id: string): Promise<void> {
     const board = document.querySelector('#battle-board'); board?.classList.add('volley');
     setTimeout(() => board?.classList.remove('volley'), 350);
   } else { q.wrongIds.push(id); audio.effect('wrong'); }
-  persist(); renderQuestion();
-  const currentToken = token;
-  try {
-    const completed = await audio.say(q.word);
-    if (!completed || token !== currentToken || question !== q) return;
-    audioPlaying = false; questionReady = !q.answered; renderQuestion();
-  } catch { if (token === currentToken) audioFailure(); }
+  persist();
+  await playQuestion(q);
 }
 
 function pause(): void {
   if (view !== 'battle' || !battle || tutorStep >= 0 || battle.state.phase === 'lost') return;
   if (battle.state.phase === 'ready' && !assetsReady) return;
+  stopLoop();
   battleSuspended = true;
   if (battle.state.phase === 'playing') battle.setPaused(true);
   token++;
   audio.stop(); audioPlaying = false;
+  drawBattle();
   persist();
   showOverlay(`<span class="eyebrow">TAKE A LITTLE BREAK</span><h2>花园等你回来</h2><div class="pause-flower">${image('sunflower')}</div><p>僵尸、阳光和时间都暂停啦。</p><button class="button primary" data-action="resume">继续守护</button><button class="button subtle" data-action="home">结束本局，返回花园</button>`);
 }
 
 async function resume(): Promise<void> {
-  if (window.innerHeight > window.innerWidth) return;
+  if (view !== 'battle' || !battle || storageStatus === 'conflict' || document.hidden || window.innerHeight > window.innerWidth) return;
   if (!assetsReady) return prepareBattle();
   const resumingBattle = battle;
   const currentToken = ++token;
   const stillCurrent = () => token === currentToken && view === 'battle' && battle === resumingBattle;
   try { await audio.unlock(); } catch { if (stillCurrent()) audioFailure(); return; }
-  if (!stillCurrent()) return;
+  if (!stillCurrent() || document.hidden || window.innerHeight > window.innerWidth) return;
   const q = question;
   questionReady = false; audioPlaying = !!q;
   hideOverlay(); battleSuspended = false; resumingBattle?.setPaused(false);
-  if (q) {
-    renderQuestion();
-    let completed: boolean;
-    try { completed = await audio.say(q.word); } catch { if (stillCurrent()) audioFailure(); return; }
-    if (completed && stillCurrent() && q === question) { audioPlaying = false; questionReady = !q.answered; renderQuestion(); }
-  }
+  drawBattle(); startLoop();
+  if (q) await playQuestion(q);
 }
 
 function audioFailure(): void {
+  stopLoop();
   battleSuspended = true;
   audioPlaying = false; questionReady = false;
   if (battle?.state.phase === 'playing') battle.setPaused(true);
+  drawBattle();
   showOverlay(`<h2>让我们先找回声音</h2><p>声音暂时没有播放，花园已经暂停。点下面的按钮重试。</p><button class="button primary" data-action="resume">重试声音并继续</button><button class="button subtle" data-action="home">返回花园</button>`);
 }
 
 function finish(): void {
+  stopLoop();
   const won = battle?.state.phase === 'won';
   const firstClear = won && !reviewMode && !progress.completed.includes(currentLevel.id);
   if (won && !reviewMode) completeLevel(progress, currentLevel.id);
@@ -366,7 +335,10 @@ app.addEventListener('click', event => {
   const button = (event.target as Element).closest<HTMLElement>('[data-action]');
   if (!button || button instanceof HTMLButtonElement && button.disabled) return;
   const action = button.dataset.action; const id = button.dataset.id ?? '';
-  if (action === 'home') home();
+  if (storageStatus === 'conflict' && action !== 'reload') { toast(saveMessage()); return; }
+  if (view === 'battle' && document.querySelector('.overlay-backdrop') && !button.closest('.overlay-backdrop')) return;
+  if (action === 'reload') window.location.reload();
+  else if (action === 'home') home();
   else if (action === 'level') void openLevel(Number(id));
   else if (action === 'collection') collection();
   else if (action === 'parent') parent();
@@ -386,11 +358,10 @@ app.addEventListener('click', event => {
   else if (action === 'resume') void resume();
   else if (action === 'answer') void answer(id);
   else if (action === 'question-audio' && question && !question.answered && !audioPlaying && battle?.state.phase === 'playing') {
-    const q = question; const currentToken = token; audioPlaying = true; questionReady = false; renderQuestion();
-    void audio.say(q.word).then(completed => { if (completed && token === currentToken && question === q) { audioPlaying = false; questionReady = true; renderQuestion(); } }).catch(() => { if (token === currentToken) audioFailure(); });
+    void playQuestion(question);
   }
-  else if (action === 'select-plant' && plantUnlocked(id as PlantKind)) { selectedPlant = selectedPlant === id ? null : id as PlantKind; drawBattle(); }
-  else if (action === 'plant' && battle && selectedPlant) {
+  else if (action === 'select-plant' && !battleSuspended && tutorStep < 0 && window.innerWidth >= window.innerHeight && Object.hasOwn(PLANT_RULES, id) && plantUnlocked(id as PlantKind)) { selectedPlant = selectedPlant === id ? null : id as PlantKind; drawBattle(); }
+  else if (action === 'plant' && battle && !battleSuspended && tutorStep < 0 && window.innerWidth >= window.innerHeight && selectedPlant) {
     const [row, col] = id.split(',').map(Number);
     if (battle.plant(selectedPlant, row, col)) { audio.effect('plant'); drawBattle(); }
     else toast(battle.state.plants.some(p => p.row === row && p.col === col) ? '这里已经有植物啦，选一块空地吧' : '阳光还不够，稍等一会儿就会自动收集');
@@ -408,8 +379,19 @@ app.addEventListener('click', event => {
   else if (action === 'tutorial-done') { progress.tutorialDone = true; tutorStep = -1; persist(); audio.stop(); hideOverlay(); }
 });
 
-let previousTime = performance.now();
+let previousTime = 0;
+let frameId: number | null = null;
+function stopLoop(): void {
+  if (frameId !== null) cancelAnimationFrame(frameId);
+  frameId = null;
+}
+function startLoop(): void {
+  if (frameId !== null || !battle || battleSuspended || !['playing', 'won'].includes(battle.state.phase)) return;
+  previousTime = performance.now();
+  frameId = requestAnimationFrame(frame);
+}
 function frame(now: number): void {
+  frameId = null;
   const dt = Math.min(0.1, Math.max(0, (now - previousTime) / 1000)); previousTime = now;
   if (view === 'battle' && battle && !battleSuspended) {
     if (battle.state.phase === 'playing') {
@@ -422,7 +404,7 @@ function frame(now: number): void {
     else if ((!question || question.answered && feedbackRemaining === 0 && !audioPlaying) && battle.canAsk) nextQuestion();
     if (view === 'battle') drawBattle();
   }
-  requestAnimationFrame(frame);
+  if (view === 'battle' && battle && !battleSuspended && ['playing', 'won'].includes(battle.state.phase)) frameId = requestAnimationFrame(frame);
 }
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) return;
@@ -435,4 +417,15 @@ document.addEventListener('visibilitychange', () => {
 });
 window.addEventListener('pagehide', persist);
 window.addEventListener('resize', checkOrientation);
-home(); requestAnimationFrame(frame);
+window.addEventListener('storage', event => {
+  if (event.storageArea !== localStorage || event.key !== null && (event.key !== STORAGE_KEY || event.oldValue === event.newValue)) return;
+  storageStatus = 'conflict';
+  if (view === 'battle') pause();
+  token++; stopLoop(); battleSuspended = true;
+  audio.stop();
+  const warning = document.querySelector('#save-warning');
+  if (warning) warning.textContent = saveMessage();
+  if (view === 'battle') showOverlay(`<h2>另一页面更新了进度</h2><p>${saveMessage()}</p><button class="button primary" data-action="reload">刷新并载入记录</button>`);
+  else toast(saveMessage());
+});
+home();

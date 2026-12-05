@@ -23,18 +23,21 @@ export function freshProgress(): Progress {
 }
 
 function nonNegative(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER;
 }
 
 export function validProgress(value: unknown, ids: Set<string>): value is Progress {
   if (!value || typeof value !== 'object') return false;
   const p = value as Partial<Progress>;
   if (p.version !== 1 || !Array.isArray(p.completed) || !p.completed.every(n => Number.isInteger(n) && n >= 1 && n <= 6)) return false;
+  if (new Set(p.completed).size !== p.completed.length || p.completed.some(n => n > 1 && !p.completed!.includes(n - 1))) return false;
   if (!Array.isArray(p.seen) || !p.seen.every(id => typeof id === 'string' && ids.has(id))) return false;
+  const seen = new Set(p.seen);
+  if (seen.size !== p.seen.length) return false;
   if (!nonNegative(p.seconds) || typeof p.tutorialDone !== 'boolean' || typeof p.sfx !== 'boolean') return false;
   if (!p.stats || typeof p.stats !== 'object' || Array.isArray(p.stats)) return false;
   return Object.entries(p.stats).every(([id, s]) => {
-    if (!ids.has(id) || !s || typeof s !== 'object') return false;
+    if (!seen.has(id) || !s || typeof s !== 'object' || Array.isArray(s)) return false;
     return [s.attempts, s.firstCorrect, s.assisted].every(n => nonNegative(n) && Number.isInteger(n)) &&
       nonNegative(s.lastPracticed) && typeof s.needsReview === 'boolean' &&
       s.firstCorrect + s.assisted <= s.attempts;
@@ -42,20 +45,32 @@ export function validProgress(value: unknown, ids: Set<string>): value is Progre
 }
 
 export type StoragePort = Pick<Storage, 'getItem' | 'setItem'>;
+const snapshots = new WeakMap<Progress, { storage: StoragePort; raw: string | null }>();
 
 export function loadProgress(storage: StoragePort, ids: Set<string>): { progress: Progress; status: 'ok' | 'corrupt' | 'unavailable' } {
   let raw: string | null;
   try { raw = storage.getItem(STORAGE_KEY); } catch { return { progress: freshProgress(), status: 'unavailable' }; }
-  if (!raw) return { progress: freshProgress(), status: 'ok' };
+  const loaded = (progress: Progress, status: 'ok' | 'corrupt') => {
+    snapshots.set(progress, { storage, raw });
+    return { progress, status };
+  };
+  if (raw === null) return loaded(freshProgress(), 'ok');
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (validProgress(parsed, ids)) return { progress: parsed, status: 'ok' };
+    if (validProgress(parsed, ids)) return loaded(parsed, 'ok');
   } catch { /* Preserve the original storage entry when it cannot be decoded. */ }
-  return { progress: freshProgress(), status: 'corrupt' };
+  return loaded(freshProgress(), 'corrupt');
 }
 
 export function saveProgress(storage: StoragePort, progress: Progress): boolean {
-  try { storage.setItem(STORAGE_KEY, JSON.stringify(progress)); return true; } catch { return false; }
+  try {
+    const raw = storage.getItem(STORAGE_KEY), snapshot = snapshots.get(progress);
+    if (snapshot?.storage === storage && snapshot.raw !== raw) return false;
+    const next = JSON.stringify(progress);
+    if (next !== raw) storage.setItem(STORAGE_KEY, next);
+    snapshots.set(progress, { storage, raw: next });
+    return true;
+  } catch { return false; }
 }
 
 export function markSeen(progress: Progress, id: string): void {
@@ -64,6 +79,7 @@ export function markSeen(progress: Progress, id: string): void {
 
 export function recordFirstChoice(progress: Progress, id: string, correct: boolean, now = Date.now()): void {
   const stat = progress.stats[id] ?? { attempts: 0, firstCorrect: 0, assisted: 0, lastPracticed: 0, needsReview: false };
+  if (stat.attempts === Number.MAX_SAFE_INTEGER) return;
   stat.attempts++;
   if (correct) stat.firstCorrect++;
   stat.needsReview = !correct;

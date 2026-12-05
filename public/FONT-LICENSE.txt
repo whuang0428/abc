@@ -5,10 +5,16 @@ Repository: https://github.com/google/fonts
 Pinned commit: 8b0a1d0f5983c89bc2b93f1b5fb55f9e252744b5
 Original file: ofl/notosans/NotoSans[wdth,wght].ttf
 Downloaded from: https://raw.githubusercontent.com/google/fonts/8b0a1d0f5983c89bc2b93f1b5fb55f9e252744b5/ofl/notosans/NotoSans%5Bwdth%2Cwght%5D.ttf
-Local file: fonts/NotoSans-Variable.ttf
-SHA-256: bfb7bb691513f12e734dc346c03a03f784912432d7e3fa8e56efcf906fe86b3d
-Modification: none; original variable font, renamed locally for a simple URL.
-Weight axis: 100–900; width axis: 62.5–100.
+Unmodified repository source: resources/fonts/NotoSans-Variable.ttf
+Source SHA-256: bfb7bb691513f12e734dc346c03a03f784912432d7e3fa8e56efcf906fe86b3d
+Web file: fonts/NotoSans-LatinIPA.woff2
+Web file SHA-256: 141caf3c5694656dffebfe0386eb2550bfcd4d711ebddec6dce06335786546a5
+Modification: subset and WOFF2 conversion using FontTools 4.69.1 and Brotli 1.2.1.
+Retained characters: ASCII/Latin-1, IPA/modifiers, combining marks, general
+punctuation, and any other course characters supported by the source font.
+Weight axis: 100–900; unused width axis fixed at its normal width of 100.
+Reproducible build script: scripts/subset-font.py
+The source and subset remain licensed under the SIL Open Font License below.
 The font is bundled locally; it does not require Google Fonts network requests.
 
 The original SIL Open Font License and copyright notice follow.

@@ -4,7 +4,7 @@ import { AudioBus } from '../src/audio.ts';
 import { WORDS } from '../src/content.ts';
 
 class FakeGain {
-  gain = { value: 0 };
+  gain = { value: 0, setValueAtTime() {}, exponentialRampToValueAtTime() {} };
   disconnected = false;
   connect() { return this; }
   disconnect() { this.disconnected = true; }
@@ -16,7 +16,8 @@ class FakeSource {
   started = false;
   stopped = false;
   disconnected = false;
-  connect(gain: FakeGain) { return gain; }
+  connectedGain: FakeGain | null = null;
+  connect(gain: FakeGain) { this.connectedGain = gain; return gain; }
   start() { this.started = true; }
   stop() { this.stopped = true; }
   disconnect() { this.disconnected = true; }
@@ -25,11 +26,20 @@ class FakeSource {
 
 class FakeAudioContext {
   state = 'running';
+  onstatechange: (() => void) | null = null;
+  currentTime = 0;
   destination = {};
   sources: FakeSource[] = [];
+  oscillators: Array<FakeSource & { frequency: { value: number }; type: string }> = [];
+  decodes = 0;
   async resume() { this.state = 'running'; }
-  async decodeAudioData(data: ArrayBuffer) { return { data }; }
+  async decodeAudioData(data: ArrayBuffer) { this.decodes++; return { data }; }
   createGain() { return new FakeGain(); }
+  createOscillator() {
+    const oscillator = Object.assign(new FakeSource(), { frequency: { value: 0 }, type: '' });
+    this.oscillators.push(oscillator);
+    return oscillator;
+  }
   createBufferSource() {
     const source = new FakeSource();
     this.sources.push(source);
@@ -48,13 +58,15 @@ function setup(t: { after: (fn: () => void) => void }) {
   const previousFetch = globalThis.fetch;
   const context = new FakeAudioContext();
   const requests: string[] = [];
+  const signals: Array<AbortSignal | null | undefined> = [];
   const responses = new Map<string, Promise<Response>>();
   Object.defineProperty(globalThis, 'AudioContext', {
     configurable: true, writable: true, value: class { constructor() { return context; } },
   });
-  globalThis.fetch = async input => {
+  globalThis.fetch = async (input, init) => {
     const url = String(input);
     requests.push(url);
+    signals.push(init?.signal);
     return responses.get(url) ?? new Response(new Uint8Array([1, 2, 3, 4]));
   };
   t.after(() => {
@@ -62,7 +74,7 @@ function setup(t: { after: (fn: () => void) => void }) {
     if (descriptor) Object.defineProperty(globalThis, 'AudioContext', descriptor);
     else Reflect.deleteProperty(globalThis, 'AudioContext');
   });
-  return { bus: new AudioBus(), context, requests, responses };
+  return { bus: new AudioBus(), context, requests, signals, responses };
 }
 
 async function audioReady() {
@@ -142,4 +154,136 @@ test('an active load failure rejects but a superseded failure remains cancelled'
   response.resolve(new Response(null, { status: 503 }));
   assert.equal(await cancelled, false);
   assert.equal(context.sources.length, 0);
+});
+
+test('overlapping preload and rapid replays share one download and one decode', async t => {
+  const { bus, context, requests, responses } = setup(t);
+  const response = deferred<Response>();
+  responses.set(`./${WORDS[0].audio}`, response.promise);
+  const preload = bus.prepare([WORDS[0], WORDS[0]]);
+  const playback = Array.from({ length: 20 }, () => bus.say(WORDS[0]));
+  await audioReady();
+  assert.equal(requests.length, 1);
+  response.resolve(new Response(new Uint8Array([1, 2, 3, 4])));
+  await preload; await audioReady();
+  assert.equal(context.decodes, 1);
+  assert.equal(context.sources.length, 1);
+  context.sources[0].finish();
+  assert.deepEqual(await Promise.all(playback), [...Array(19).fill(false), true]);
+});
+
+test('an unresponsive load times out, aborts the request and permits a fresh retry', async t => {
+  const { bus, context, responses, requests, signals } = setup(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const delayed = deferred<Response>();
+  responses.set(`./${WORDS[0].audio}`, delayed.promise);
+  const failed = assert.rejects(bus.say(WORDS[0]), /超时/);
+  await audioReady();
+  t.mock.timers.tick(15_000);
+  await failed;
+  assert.equal(signals[0]?.aborted, true);
+  responses.delete(`./${WORDS[0].audio}`);
+  const retry = bus.say(WORDS[0]);
+  await audioReady();
+  assert.equal(requests.length, 2);
+  assert.equal(context.sources.length, 1);
+  context.sources[0].finish();
+  assert.equal(await retry, true);
+  delayed.resolve(new Response(new Uint8Array([1, 2, 3, 4])));
+  await audioReady();
+  assert.equal(context.sources.length, 1, 'A late timed-out response must not start another word');
+});
+
+test('short sound effects disconnect both nodes after playback', async t => {
+  const { bus, context } = setup(t);
+  await bus.unlock();
+  bus.effect('correct');
+  assert.equal(context.oscillators.length, 2);
+  for (const oscillator of context.oscillators) {
+    oscillator.finish();
+    assert.equal(oscillator.disconnected, true);
+    assert.equal(oscillator.connectedGain?.disconnected, true);
+  }
+  bus.sfx = false;
+  bus.effect('correct');
+  assert.equal(context.oscillators.length, 2);
+});
+
+test('system audio interruption rejects the active word and a user retry can complete', async t => {
+  const { bus, context } = setup(t);
+  const interrupted = assert.rejects(bus.say(WORDS[0]), /系统暂停/);
+  await audioReady();
+  context.state = 'interrupted';
+  context.onstatechange?.();
+  await interrupted;
+  assert.equal(context.sources[0].stopped, true);
+  assert.equal(context.sources[0].connectedGain?.disconnected, true);
+  const retry = bus.say(WORDS[0]);
+  await audioReady();
+  assert.equal(context.state, 'running');
+  context.sources[1].finish();
+  assert.equal(await retry, true);
+
+  const cancelled = bus.say(WORDS[0]);
+  await audioReady();
+  bus.stop();
+  context.state = 'suspended';
+  context.onstatechange?.();
+  assert.equal(await cancelled, false, 'Normal hidden-page cancellation must not become a playback error');
+});
+
+test('interruption while loading never starts an inaudible source in a suspended context', async t => {
+  const { bus, context, responses } = setup(t);
+  const response = deferred<Response>();
+  responses.set(`./${WORDS[0].audio}`, response.promise);
+  const interrupted = assert.rejects(bus.say(WORDS[0]), /系统暂停/);
+  await audioReady();
+  context.state = 'suspended';
+  context.onstatechange?.();
+  response.resolve(new Response(new Uint8Array([1, 2, 3, 4])));
+  await interrupted;
+  assert.equal(context.sources.length, 0);
+});
+
+test('a stalled decoder also times out and frees the loading entry for retry', async t => {
+  const { bus, context, requests } = setup(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const decoded = deferred<{ data: ArrayBuffer }>();
+  const decode = context.decodeAudioData.bind(context);
+  context.decodeAudioData = () => decoded.promise;
+  const failed = assert.rejects(bus.say(WORDS[0]), /超时/);
+  await audioReady();
+  t.mock.timers.tick(15_000);
+  await failed;
+  context.decodeAudioData = decode;
+  const retry = bus.say(WORDS[0]);
+  await audioReady();
+  assert.equal(requests.length, 2);
+  context.sources[0].finish();
+  assert.equal(await retry, true);
+  decoded.resolve({ data: new ArrayBuffer(0) });
+  await audioReady();
+  assert.equal(context.sources.length, 1);
+});
+
+test('a blocked context resume has a deadline and can be retried from a later user gesture', async t => {
+  const { bus, context, requests } = setup(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  context.state = 'suspended';
+  const resume = context.resume.bind(context);
+  const blocked = deferred<void>();
+  context.resume = () => blocked.promise;
+  const failed = assert.rejects(bus.say(WORDS[0]), /超时/);
+  await audioReady();
+  t.mock.timers.tick(15_000);
+  await failed;
+  assert.equal(requests.length, 0);
+  context.resume = resume;
+  const retry = bus.say(WORDS[0]);
+  await audioReady();
+  context.sources[0].finish();
+  assert.equal(await retry, true);
+  blocked.resolve();
+  await audioReady();
+  assert.equal(context.sources.length, 1);
 });
