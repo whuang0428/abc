@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>Word Garden 音频验收</title>
+<style>body{font:16px system-ui;max-width:900px;margin:40px auto;padding:20px}button{font:inherit;padding:16px}li{padding:5px}.ok{color:#28723e}.fail{color:#b31d28}</style>
+<h1>30 个固定音频浏览器解码检查</h1>
+<p>仅供本地开发验收，不进入生产构建。点击后逐项加载并通过浏览器 AudioContext 解码。</p>
+<button id="check">检查全部音频</button><h2 id="summary">尚未运行</h2><ol id="results"></ol>
+<script type="module">
+import { WORDS } from '/src/content.ts';
+document.querySelector('#check').onclick = async () => {
+  const button=document.querySelector('#check'); button.disabled=true;
+  const context=new AudioContext(); await context.resume();
+  const results=document.querySelector('#results');results.innerHTML='';let passed=0;
+  for(const word of WORDS){
+    const row=document.createElement('li');results.append(row);
+    try {
+      const response=await fetch('/'+word.audio);if(!response.ok)throw new Error('HTTP '+response.status);
+      const bytes=await response.arrayBuffer();const buffer=await context.decodeAudioData(bytes);
+      if(buffer.duration<=0||buffer.numberOfChannels<1)throw new Error('Empty audio');
+      row.className='ok';row.textContent=word.english+' '+word.ipa+' — 解码通过，'+buffer.duration.toFixed(2)+' 秒';passed++;
+    }catch(error){row.className='fail';row.textContent=word.english+' — '+error.message;}
+  }
+  document.querySelector('#summary').textContent=passed+' / '+WORDS.length+' 解码通过';
+  await context.close();button.disabled=false;
+};
+</script></html>
