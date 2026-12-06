@@ -94,7 +94,7 @@ for (const levelId of [1, 2]) {
           assert.equal(q.answered, true); assert.equal(q.correct, chooseCorrect);
           if (chooseCorrect) {
             correct++;
-            assert.equal(state.ammo, beforeAmmo + 3);
+            assert.equal(state.ammo, beforeAmmo + 1);
           } else {
             mistakes++; wrongPauseAt = state.elapsed;
             assert.equal(state.phase, 'paused'); assert.equal(state.ammo, beforeAmmo);
@@ -114,7 +114,7 @@ for (const levelId of [1, 2]) {
     assert.equal(mistakes, 1); assert.equal(continuedMistakes, 1);
     assert.ok(level.wordIds.every(id => encountered.has(id)), 'The lesson practices all five new words');
     assert.equal(state.shots, correct);
-    assert.equal(state.ammo + state.ammoSpent, correct * 3);
+    assert.equal(state.ammo + state.ammoSpent, correct);
     assert.equal(state.sun + spentSun, pickedSuns * 25, 'Every earned sun came from a rendered collect click');
     assert.ok(state.ammoSpent > 0 && pickedSuns > 4);
     assert.ok(Math.abs(h.api.state().progress.seconds - state.elapsed) < 1e-7);

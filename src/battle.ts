@@ -147,7 +147,7 @@ export class Battle {
   }
 
   get canAsk(): boolean {
-    return this.state.phase === 'playing' && this.hasPlantedShooter && this.state.ammo <= 9;
+    return this.state.phase === 'playing' && this.hasPlantedShooter && this.state.ammo < 12;
   }
 
   start(): void {
@@ -193,7 +193,7 @@ export class Battle {
   grantAmmo(questionId: string): boolean {
     if (!this.canAsk || typeof questionId !== 'string' || !questionId.trim() || this.answeredQuestions.has(questionId)) return false;
     this.answeredQuestions.add(questionId);
-    this.state.ammo += 3;
+    this.state.ammo++;
     this.state.shots++;
     return true;
   }

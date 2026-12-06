@@ -126,19 +126,23 @@ test('answer rewards are idempotent, capped atomically, and unlocked by first sh
   assert.equal(battle.canAsk, true);
   assert.equal(battle.grantAmmo('one'), true);
   assert.equal(battle.grantAmmo('one'), false);
-  assert.equal(battle.state.ammo, 3);
-  for (const id of ['two', 'three', 'four']) assert.equal(battle.grantAmmo(id), true);
+  assert.equal(battle.state.ammo, 1);
+  for (let reward = 2; reward <= 12; reward++) {
+    assert.equal(battle.canAsk, true);
+    assert.equal(battle.grantAmmo(`question-${reward}`), true);
+    assert.equal(battle.state.ammo, reward);
+  }
   assert.equal(battle.state.ammo, 12);
   assert.equal(battle.canAsk, false);
-  assert.equal(battle.grantAmmo('five'), false);
-  battle.state.ammo = 10;
-  assert.equal(battle.grantAmmo('five'), false);
-  battle.state.ammo = 9;
-  assert.equal(battle.grantAmmo('five'), true, 'Failed capacity checks do not consume question IDs');
+  assert.equal(battle.grantAmmo('after-full'), false);
+  battle.state.ammo = 11;
+  assert.equal(battle.canAsk, true);
+  assert.equal(battle.grantAmmo('after-full'), true, 'Failed capacity checks do not consume question IDs');
+  assert.equal(battle.state.ammo, 12);
   battle.state.ammo = 0;
   battle.removePlant(0, 0);
   assert.equal(battle.canAsk, true, 'Questions remain available after the first shooter was planted');
-  assert.equal(battle.state.shots, 5);
+  assert.equal(battle.state.shots, 13);
 });
 
 test('automatic firing waits for a forward same-road target and does not block new questions', () => {
@@ -146,13 +150,13 @@ test('automatic firing waits for a forward same-road target and does not block n
   battle.plant('shooter', 0, 2);
   battle.grantAmmo('ammo');
   battle.update(2);
-  assert.equal(battle.state.ammo, 3);
+  assert.equal(battle.state.ammo, 1);
   battle.state.zombies = [zombie('other-row', 1), zombie('behind', 0, 0)];
   battle.update(0.1);
   assert.equal(battle.state.ammoSpent, 0);
   battle.state.zombies.push(zombie('ahead', 0));
   battle.update(0.05);
-  assert.equal(battle.state.ammo, 2);
+  assert.equal(battle.state.ammo, 0);
   assert.equal(battle.state.projectiles.length, 1);
   assert.equal(battle.canAsk, true, 'In-flight projectiles do not suppress questions');
   assert.equal(battle.grantAmmo('during-flight'), true);

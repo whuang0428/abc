@@ -102,7 +102,7 @@ test('40 seeded mixed-play sequences preserve resource, identity, pause and term
       battle.update(random() * 0.15 + 0.001);
       const state = battle.state;
       assert.equal(state.shots, accepted);
-      assert.equal(state.ammo + state.ammoSpent, accepted * 3);
+      assert.equal(state.ammo + state.ammoSpent, accepted);
       assert.ok(Number.isFinite(state.elapsed) && state.elapsed >= 0);
       assert.ok(Number.isInteger(state.sun) && state.sun >= 0);
       assert.ok(Number.isInteger(state.ammo) && state.ammo >= 0 && state.ammo <= 12);

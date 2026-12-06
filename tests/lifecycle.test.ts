@@ -265,10 +265,10 @@ test('one correct submission locks all choices and repeated clicks cannot duplic
   const q = h.api.state().question!, state = h.api.state().battle!.state;
   const answer = h.api.answer(q.word.id);
   assert.equal(q.answered, true); assert.equal(q.correct, true); assert.equal(q.selectedId, q.word.id);
-  assert.equal(state.ammo, 3); assert.equal(state.shots, 1);
+  assert.equal(state.ammo, 1); assert.equal(state.shots, 1);
   for (const option of q.options) await h.api.answer(option.id);
   assert.ok(h.document.querySelectorAll('.answer-option').every(button => button.disabled));
-  assert.equal(state.ammo, 3);
+  assert.equal(state.ammo, 1);
   assert.equal(h.api.state().progress.stats[q.word.id].attempts, 1);
   h.api.audio.finish(); await answer;
   assert.equal(h.api.state().questionReady, false);
@@ -435,13 +435,13 @@ test('a loss inside a partial frame records only actual simulated battle time', 
   assert.ok(Math.abs((h.api.state().progress.seconds - seconds) - (state.elapsed - elapsed)) < 1e-9);
 });
 
-test('ammo above nine postpones a question so its eventual reward is the full three rounds', async () => {
+test('full ammo postpones a question and eleven rounds leave room for its one-round reward', async () => {
   const h = createHarness(); await h.startBattle();
   const q = h.api.state().question!, state = h.api.state().battle!.state;
   const answer = h.api.answer(q.word.id); h.api.audio.finish(); await answer;
-  state.ammo = 10; h.frames(100);
+  state.ammo = 12; h.frames(100);
   assert.equal(h.api.state().question, q);
-  state.ammo = 9; h.frames(1); h.api.audio.finish(); await flush();
+  state.ammo = 11; h.frames(1); h.api.audio.finish(); await flush();
   assert.notEqual(h.api.state().question, q);
   const next = h.api.answer(h.api.state().question!.word.id);
   assert.equal(state.ammo, 12);
