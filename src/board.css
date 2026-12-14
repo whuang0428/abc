@@ -1,0 +1,98 @@
+/* Keep the three feedback areas separate: inventory, lane warning, last action. */
+.play-header .play-logo { min-height: 48px; }
+.play-logo small, .wave-meter > span, .ammo-counter, .board-caption, .board-bottom, .tray-title {
+  color: #395638;
+  font-size: 13px;
+}
+.play-logo small { font-size: 11px; }
+.wave-meter i { background: #48783c; }
+.board-caption #enemy-warning {
+  display: block;
+  color: #81380f;
+  font-size: 13px;
+  white-space: nowrap;
+}
+#battle-event { font-weight: 700; }
+
+.sun-counter.gather-all {
+  min-height: 48px;
+  padding: 3px 7px;
+  border-color: #927120;
+  gap: 5px;
+  white-space: nowrap;
+}
+.gather-all strong { min-width: 4ch; }
+#gather-hint {
+  background: #714511;
+  color: #fff9df;
+  font-size: 13px;
+  font-weight: 800;
+  padding: 4px;
+  min-width: 68px;
+  border-radius: 3px;
+}
+.gather-all:disabled { background: #f5edca; border-color: #c7bc85; opacity: 1; }
+.gather-all:disabled #gather-hint { background: transparent; color: #665925; }
+.gather-all:enabled:active { background: #ffcb4d; }
+
+.plant-card.selected, .shovel-card.selected { border-color: #88621d; }
+.plant-card.selected::after {
+  background: #704708;
+  color: white;
+  width: 18px;
+  font-size: 14px;
+  line-height: 18px;
+}
+.plant-card > span { font-size: 12px; color: #66511d; }
+.plant-card strong { font-size: 13px; }
+.plant-card.too-expensive:not(.unavailable), .plant-card.unavailable { opacity: 1; }
+.plant-card.too-expensive > img, .plant-card.unavailable > img { opacity: .58; }
+.plant-card .card-cooldown {
+  font-size: 12px;
+  font-weight: 800;
+  background: #fffbea;
+  color: #70350d;
+  border: 1px solid #ba9450;
+  border-radius: 2px;
+}
+.plant-card.cooling .card-cooldown { color: white; background: #55432a; }
+
+/* The plus and the used-cart cross stay visible even without hover or motion. */
+.plant-slot.can-plant:not(.occupied) > span,
+.plant-slot.can-plant:not(.occupied):hover > span {
+  opacity: 1;
+  color: #36552c;
+  background: #e4f3b9;
+  border: 1px dashed #466526;
+  font-size: 21px;
+  line-height: 26px;
+  width: 28px;
+}
+.plant-slot.can-remove { outline: 3px dashed #803708; outline-offset: -5px; cursor: pointer; }
+.plant-slot.warned { border-block-color: #994714; }
+.plant-slot:focus-visible { outline-offset: -4px; outline-color: #283c24; }
+.rescue.used { filter: none; opacity: 1; }
+.rescue.used img { filter: grayscale(1); opacity: .5; }
+.rescue.used::after {
+  content: '×';
+  position: absolute;
+  right: 0;
+  top: 0;
+  width: 18px;
+  line-height: 18px;
+  text-align: center;
+  font-weight: 900;
+  font-size: 18px;
+  color: white;
+  background: #873513;
+}
+
+@media (max-height: 680px) and (orientation: landscape) {
+  .plant-card { padding: 1px; }
+  .plant-card strong, .plant-card > span { font-size: 12px; }
+  .board-caption, .board-bottom { line-height: 1.3; }
+}
+@media (max-width: 800px) {
+  .board-bottom > span + span, .play-logo small, .gather-all img { display: none; }
+  .board-caption { gap: 6px; }
+}

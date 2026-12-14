@@ -96,14 +96,32 @@ test('24 gardens in slow mode teach all 120 words and preserve learning, stars, 
 });
 
 test('seeded one-round-reward simulation reproduces wins and losses across all six pressure levels', () => {
-  const expectedOutcomes = ['won', 'won', 'won', 'won', 'won', 'lost'];
   for (const [index, configuration] of PRESSURE_LEVELS.entries()) {
+    const { rows, totalZombies, spawnInterval } = LEVELS[index];
+    assert.deepEqual(configuration, { rows, totalZombies, spawnInterval });
     const options = { ...configuration, seed: 123, accuracy: 0.85, responseSeconds: 6, wallUnlocked: index >= 2 };
     const first = simulatePlay(options);
     assert.deepEqual(simulatePlay(options), first);
-    assert.equal(first.outcome, expectedOutcomes[index]);
+    assert.equal(first.outcome, 'won');
     assert.ok(first.activeSeconds > configuration.spawnInterval * (configuration.totalZombies - 1) + 30);
     assert.ok(first.ammoSpent <= first.correct);
-    assert.ok(first.modeledWallSeconds >= first.activeSeconds);
+    assert.ok(first.modeledWallSeconds >= first.activeSeconds + first.answers * 2.5 - 1e-7);
+    const passive = simulatePlay({ ...options, responseSeconds: Infinity });
+    assert.deepEqual(simulatePlay({ ...options, responseSeconds: Infinity }), passive);
+    assert.equal(passive.outcome, 'lost');
+    assert.equal(passive.answers, 0);
+    assert.equal(passive.ammoSpent, 0);
+    assert.notEqual(passive.failureRow, null);
   }
+});
+
+test('simulation cannot answer before playback or use listening and explanations to skip the eight-second gap', () => {
+  const submissions: number[] = [];
+  const result = simulatePlay({
+    ...PRESSURE_LEVELS[0], seed: 1, accuracy: 0, responseSeconds: 0, promptSeconds: 2.5, wallUnlocked: false,
+    onAnswer: (_correct, _id, battle) => { submissions.push(battle.state.elapsed); },
+  });
+  assert.ok(submissions.length >= 5);
+  for (let i = 1; i < submissions.length; i++) assert.ok(submissions[i] - submissions[i - 1] >= 8 - 1e-7);
+  assert.ok(result.modeledWallSeconds >= result.activeSeconds + result.answers * 5.5 - 1e-7);
 });

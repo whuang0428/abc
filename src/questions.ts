@@ -1,5 +1,6 @@
 import type { Word } from './content.ts';
 import type { Progress } from './progress.ts';
+import { localDay, reviewDue } from './progress.ts';
 
 export interface Question {
   id: string;
@@ -17,6 +18,24 @@ export function eligibleReviewWords(all: Word[], progress: Progress): Word[] {
   const counts = new Map<string, number>();
   for (const word of seen) counts.set(word.theme, (counts.get(word.theme) ?? 0) + 1);
   return seen.filter(w => (counts.get(w.theme) ?? 0) >= 3);
+}
+
+/** Reserve one place for an unpractised or long-neglected word even during a run of errors. */
+function reviewPool(words: Word[], progress: Progress, limit: number, now: number): Word[] {
+  if (!(limit >= 1)) return [];
+  const stats = progress.stats, day = localDay(now);
+  const oldest = (a: Word, b: Word) =>
+    (stats[a.id]?.lastPracticed ?? 0) - (stats[b.id]?.lastPracticed ?? 0) ||
+    (stats[a.id]?.attempts ?? 0) - (stats[b.id]?.attempts ?? 0);
+  const priority = (w: Word) => stats[w.id]?.needsReview ? 2 : Number(reviewDue(stats[w.id], day));
+  const ranked = words.sort((a, b) => priority(b) - priority(a) || oldest(a, b));
+  if (ranked.length <= limit || limit === 1) return ranked.slice(0, limit);
+  const rest = ranked.slice(limit - 1);
+  return [...ranked.slice(0, limit - 1), rest.reduce((a, b) => oldest(a, b) <= 0 ? a : b)];
+}
+
+export function selectReviewWords(all: Word[], progress: Progress, limit = 5, now = Date.now()): Word[] {
+  return reviewPool(eligibleReviewWords(all, progress), progress, Math.min(5, Math.floor(limit)), now);
 }
 
 export function shuffle<T>(items: readonly T[], random: () => number = Math.random): T[] {
@@ -51,7 +70,8 @@ export class QuestionDeck {
     const eligible = this.available.filter(w => this.available.filter(other => other.theme === w.theme).length >= 3);
     if (requested.some(w => !eligible.some(other => other.id === w.id))) throw new Error('请先学习同一主题的至少三个词');
     this.current = [...requested];
-    const oldWords = eligible.filter(w => !currentIds.has(w.id)).sort((a, b) => this.priority(a, b));
+    const oldWords = reviewPool(eligible.filter(w => !currentIds.has(w.id)), progress,
+      3 + Math.max(0, 3 - this.current.length), Date.now());
     // A small review selection still needs three distinct targets to space repeats.
     while (this.current.length < 3 && oldWords.length) this.current.push(oldWords.shift()!);
     if (this.current.length < 3) throw new Error('间隔复习需要至少三个已学单词');
@@ -60,16 +80,16 @@ export class QuestionDeck {
     this.targetWords = [...this.current, ...this.previous];
   }
 
-  private priority(a: Word, b: Word): number {
-    const sa = this.progress.stats[a.id], sb = this.progress.stats[b.id];
-    return Number(sb?.needsReview ?? false) - Number(sa?.needsReview ?? false) ||
-      (sa?.lastPracticed ?? 0) - (sb?.lastPracticed ?? 0);
+  /** Keep the shuffled order within each group. Spacing still wins in next(). */
+  prioritizeMissed(answered: ReadonlySet<string>): void {
+    this.coverage.sort((a, b) => Number(answered.has(a.id)) - Number(answered.has(b.id)));
   }
 
-  private choose(words: Word[]): Word | undefined {
-    return shuffle(words.filter(word => !this.progress.recentAnswered.includes(word.id)), this.random)
-      .sort((a, b) => Number(this.progress.stats[b.id]?.needsReview ?? false) - Number(this.progress.stats[a.id]?.needsReview ?? false) ||
-        (this.lastAsked.get(a.id) ?? 0) - (this.lastAsked.get(b.id) ?? 0))[0];
+  private chooseCurrent(): Word | undefined {
+    // Give errors a head start, but never let three difficult words crowd out the rest.
+    const priority = (w: Word) => (this.lastAsked.get(w.id) ?? 0) - (this.progress.stats[w.id]?.needsReview ? 3 : 0);
+    return shuffle(this.current.filter(w => !this.progress.recentAnswered.includes(w.id)), this.random)
+      .sort((a, b) => priority(a) - priority(b))[0];
   }
 
   next(): Question {
@@ -79,9 +99,15 @@ export class QuestionDeck {
       if (index >= 0) word = this.coverage.splice(index, 1)[0];
     } else {
       this.afterCoverage++;
-      if (this.afterCoverage % 4 === 0) word = this.choose(this.previous);
+      if (this.afterCoverage % 4 === 0) {
+        const index = this.previous.findIndex(w => !this.progress.recentAnswered.includes(w.id));
+        if (index >= 0) {
+          word = this.previous.splice(index, 1)[0];
+          this.previous.push(word);
+        }
+      }
     }
-    word ??= this.choose(this.current);
+    word ??= this.chooseCurrent();
     if (!word) throw new Error('没有满足间隔要求的学习词');
     this.count++;
     this.lastAsked.set(word.id, this.count);

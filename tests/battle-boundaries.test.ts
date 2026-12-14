@@ -2,17 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Battle, PLANT_RULES } from '../src/battle.ts';
 import type { BattleOptions } from '../src/battle.ts';
+import { PRESSURE_LEVELS } from '../src/content.ts';
 
 const configurations: BattleOptions[] = [
-  { rows: 3, totalZombies: 8, spawnInterval: 20 },
-  { rows: 5, totalZombies: 10, spawnInterval: 19 },
-  { rows: 5, totalZombies: 12, spawnInterval: 17 },
-  { rows: 5, totalZombies: 14, spawnInterval: 15 },
+  ...PRESSURE_LEVELS,
+  // Keep the former high-pressure settings as boundary cases.
   { rows: 5, totalZombies: 16, spawnInterval: 13 },
   { rows: 5, totalZombies: 18, spawnInterval: 11.5 },
 ];
 
-test('6000 seeded schedules are reproducible, balanced, cover each bag and never repeat adjacent roads', () => {
+test('8000 seeded schedules are reproducible, balanced, cover each bag and never repeat adjacent roads', () => {
   for (const config of configurations) {
     for (let seed = 0; seed < 1000; seed++) {
       const first = new Battle({ ...config, seed }).state.spawnSchedule;

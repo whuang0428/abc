@@ -11,16 +11,32 @@ interface Sprite {
 }
 interface SunSprite { element: HTMLButtonElement; top: number }
 
+function setText(node: HTMLElement, text: string): void {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+function lanes(rows: number[]): string {
+  return `第 ${[...new Set(rows)].map(row => row + 1).join('、')} 路`;
+}
+
 /** Cache DOM references and only write values that have actually changed. */
 export class BattleRenderer {
   private sprites = new Map<string, Sprite>();
   private suns = new Map<string, SunSprite>();
   private timers = new Set<ReturnType<typeof setTimeout>>();
   private uiKey = '';
+  private slotKey = '';
+  private cardKey = '';
+  private rescueKey = '';
+  private lastShot = '';
+  private spent = 0;
   private layer: HTMLElement;
   private sunLayer: HTMLElement;
   private board: HTMLElement;
   private sun: HTMLElement;
+  private gather: HTMLButtonElement;
+  private gatherHint: HTMLElement;
+  private event: HTMLElement;
   private ammo: HTMLElement;
   private wave: HTMLElement;
   private fill: HTMLElement;
@@ -37,6 +53,8 @@ export class BattleRenderer {
     const node = (id: string) => document.querySelector<HTMLElement>(`#${id}`)!;
     this.layer = node('battle-entities'); this.sunLayer = node('sun-entities'); this.board = node('battle-board');
     this.sun = node('sun-count'); this.ammo = node('ammo-count'); this.wave = node('wave-label'); this.fill = node('wave-fill');
+    this.gather = document.querySelector<HTMLButtonElement>('.gather-all')!;
+    this.gatherHint = node('gather-hint'); this.event = node('battle-event');
     this.warning = node('enemy-warning'); this.shovel = document.querySelector('.shovel-card')!;
     this.rescues = [...document.querySelectorAll<HTMLElement>('.rescue')];
     this.cards = [...document.querySelectorAll<HTMLButtonElement>('.plant-card')].map(element => ({ element, cooldown: element.querySelector('.card-cooldown') }));
@@ -110,33 +128,77 @@ export class BattleRenderer {
 
     const cooldowns = Object.values(state.cardCooldowns).map(Math.ceil).join(',');
     const warning = state.nextWarning ? `第 ${state.nextWarning.row + 1} 路 · ${Math.ceil(state.nextWarning.secondsUntil)} 秒后来客` : '';
-    const key = `${state.sun}|${state.ammo}|${state.spawned}|${state.phase}|${selected}|${suspended}|${cooldowns}|${warning}|${state.rescues.join(',')}`;
+    const cleared = state.spawned - state.zombies.length;
+    const rescueKey = state.rescues.join(',');
+    const cardKey = `${state.sun}|${selected}|${cooldowns}`;
+    const key = `${cardKey}|${state.suns.length}|${state.ammo}|${state.ammoSpent}|${cleared}|${state.phase}|${suspended}|${warning}|${rescueKey}`;
     if (key === this.uiKey && !plantsChanged) return;
     this.uiKey = key;
-    this.sun.textContent = String(state.sun); this.ammo.textContent = `${state.ammo} / 12`;
-    this.wave.textContent = state.phase === 'ready' ? '准备防线' : `来客 ${state.spawned} / ${state.totalZombies}`;
-    this.fill.style.width = `${state.spawned / state.totalZombies * 100}%`;
-    this.warning.textContent = warning;
-    this.cards.forEach(({ element, cooldown }) => {
-      const kind = element.dataset.id as PlantKind;
-      const seconds = Math.ceil(state.cardCooldowns[kind]);
-      element.classList.toggle('selected', selected === kind);
-      element.classList.toggle('too-expensive', state.sun < PLANT_RULES[kind].cost);
-      element.classList.toggle('cooling', seconds > 0);
-      if (cooldown) cooldown.textContent = seconds ? `${seconds} 秒` : '';
-    });
-    this.shovel.classList.toggle('selected', selected === 'shovel');
+    const active = !suspended && state.phase === 'playing';
+    setText(this.sun, String(state.sun));
+    setText(this.gatherHint, state.suns.length ? `收取 ×${state.suns.length}` : '收取');
+    const label = `已有 ${state.sun} 阳光，可收取 ${state.suns.length} 颗`;
+    if (this.gather.getAttribute('aria-label') !== label) this.gather.setAttribute('aria-label', label);
+    const disabled = !active || !state.suns.length;
+    if (this.gather.disabled !== disabled) this.gather.disabled = disabled;
+    setText(this.ammo, `${state.ammo} / 12`);
+    setText(this.wave, state.phase === 'ready' ? '准备防线' : `已清除 ${cleared} / ${state.totalZombies}`);
+    const width = `${cleared / state.totalZombies * 100}%`;
+    if (this.fill.style.width !== width) this.fill.style.width = width;
+    setText(this.warning, warning);
+    this.board.classList.toggle('frozen', !active);
+
+    if (this.spent !== state.ammoSpent || this.rescueKey !== rescueKey) {
+      if (this.spent !== state.ammoSpent && state.firedRows.length) {
+        this.lastShot = `上次${lanes(state.firedRows)}开火（本局 ${state.ammoSpent} 发）`;
+      }
+      this.spent = state.ammoSpent;
+      const used = state.rescues.flatMap((available, row) => available ? [] : [row]);
+      const rescue = used.length ? `${lanes(used)}已用救援` : '';
+      if (rescue || this.lastShot) setText(this.event, [rescue, this.lastShot].filter(Boolean).join(' · '));
+    }
+    if (this.rescueKey !== rescueKey) {
+      this.rescueKey = rescueKey;
+      this.rescues.forEach((element, row) => {
+        element.classList.toggle('used', !state.rescues[row]);
+        element.setAttribute('title', `第 ${row + 1} 路${state.rescues[row] ? '还有一次救援' : '救援已用完'}`);
+      });
+    }
+    if (this.cardKey !== cardKey) {
+      this.cardKey = cardKey;
+      this.drawCards(state, selected);
+    }
+
+    // A countdown tick or a shot must not rewrite 25 touch targets.
+    const canPlant = active && selected !== null && selected !== 'shovel'
+      && state.sun >= PLANT_RULES[selected].cost && state.cardCooldowns[selected] === 0;
+    const removing = active && selected === 'shovel';
+    const slotKey = `${canPlant}|${removing}|${state.nextWarning?.row}`;
+    if (slotKey === this.slotKey && !plantsChanged) return;
+    this.slotKey = slotKey;
     this.slots.forEach(({ element, row, col }) => {
       const occupied = state.plants.some(p => p.row === row && p.col === col);
       element.classList.toggle('occupied', occupied);
-      element.classList.toggle('can-plant', selected !== null && selected !== 'shovel' && state.sun >= PLANT_RULES[selected].cost && state.cardCooldowns[selected] === 0);
-      element.classList.toggle('can-remove', selected === 'shovel' && occupied);
+      element.classList.toggle('can-plant', canPlant && !occupied);
+      element.classList.toggle('can-remove', removing && occupied);
       element.classList.toggle('warned', state.nextWarning?.row === row);
+      const action = occupied ? removing ? '铲除' : '已有植物' : canPlant ? '可种植' : '空地';
+      element.setAttribute('aria-label', `第${row + 1}路第${col + 1}格，${action}`);
     });
-    this.rescues.forEach((element, row) => {
-      element.classList.toggle('used', !state.rescues[row]);
-      element.setAttribute('title', `第 ${row + 1} 路${state.rescues[row] ? '还有一次救援' : '救援已用完'}`);
+  }
+
+  private drawCards(state: BattleState, selected: PlantKind | 'shovel' | null): void {
+    this.cards.forEach(({ element, cooldown }) => {
+      const kind = element.dataset.id as PlantKind;
+      const seconds = Math.ceil(state.cardCooldowns[kind]);
+      const missing = PLANT_RULES[kind].cost - state.sun;
+      element.classList.toggle('selected', selected === kind);
+      element.setAttribute('aria-pressed', String(selected === kind));
+      element.classList.toggle('too-expensive', missing > 0);
+      element.classList.toggle('cooling', seconds > 0);
+      if (cooldown && !element.disabled) setText(cooldown, seconds ? `${seconds} 秒` : missing > 0 ? `差 ${missing}` : '');
     });
-    this.board.classList.toggle('frozen', suspended || state.phase !== 'playing');
+    this.shovel.classList.toggle('selected', selected === 'shovel');
+    this.shovel.setAttribute('aria-pressed', String(selected === 'shovel'));
   }
 }

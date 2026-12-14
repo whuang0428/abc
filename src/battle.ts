@@ -62,6 +62,8 @@ export interface BattleState {
   /** Accepted answer rewards, independently of actual projectiles fired. */
   shots: number;
   ammoSpent: number;
+  /** Roads that fired during the most recent world advance, even if the shot already landed. */
+  firedRows: number[];
   slow: boolean;
 }
 
@@ -123,6 +125,8 @@ export class Battle {
   private shooterTurn = 0;
   private readonly randomSun: () => number;
   private readonly answeredQuestions = new Set<string>();
+  // A null replay budget means the first voluntary replay is still available.
+  private prompt: { first: boolean; thinking: number; replay: number | null } | null = null;
 
   constructor(options: BattleOptions) {
     if ((options.rows !== 3 && options.rows !== 5)
@@ -142,12 +146,38 @@ export class Battle {
       spawnSchedule: spawnSchedule(options, seededRandom(seed)),
       rescues: Array<boolean>(options.rows).fill(true),
       rescueActivations: Array<number>(options.rows).fill(0),
-      nextWarning: null, elapsed: 0, shots: 0, ammoSpent: 0, slow: options.slow ?? false,
+      nextWarning: null, elapsed: 0, shots: 0, ammoSpent: 0, firedRows: [], slow: options.slow ?? false,
     };
   }
 
   get canAsk(): boolean {
     return this.state.phase === 'playing' && this.hasPlantedShooter && this.state.ammo < 12;
+  }
+
+  get focus(): 'listening' | 'thinking' | null {
+    if (!this.prompt) return null;
+    if (this.prompt.first || this.prompt.replay) return 'listening';
+    return this.prompt.thinking ? 'thinking' : null;
+  }
+
+  beginQuestion(): void {
+    if (this.canAsk && !this.prompt) this.prompt = { first: true, thinking: 3, replay: null };
+  }
+
+  finishPrompt(): void {
+    if (!this.prompt || this.state.phase !== 'playing') return;
+    this.prompt.first = false;
+    if (this.prompt.replay !== null) this.prompt.replay = 0;
+  }
+
+  beginReplay(): void {
+    if (this.state.phase === 'playing' && this.prompt && !this.prompt.first && this.prompt.replay === null) {
+      this.prompt.replay = 2;
+    }
+  }
+
+  endQuestion(): void {
+    this.prompt = null;
   }
 
   start(): void {
@@ -201,7 +231,22 @@ export class Battle {
   /** The caller supplies foreground active time; pausing freezes every timer. */
   update(dt: number): void {
     if (this.state.phase !== 'playing' || !Number.isFinite(dt) || dt <= 0) return;
+    if (this.prompt?.first) return;
     let remaining = dt;
+    // Consume real foreground time before stepping the common world clock.
+    // A long frame can cross both the replay and half-speed boundaries.
+    if (this.prompt) {
+      const { replay, thinking } = this.prompt;
+      if (replay) {
+        this.prompt.replay = replay > remaining + EPSILON ? replay - remaining : 0;
+        remaining = Math.max(0, remaining - replay);
+      }
+      const slow = Math.min(thinking, remaining);
+      this.prompt.thinking = thinking > slow + EPSILON ? thinking - slow : 0;
+      remaining -= slow / 2;
+    }
+    if (remaining <= EPSILON) return;
+    this.state.firedRows.length = 0;
     while (remaining > EPSILON && this.state.phase === 'playing') {
       const step = Math.min(remaining, 0.05);
       this.advance(step);
@@ -213,7 +258,8 @@ export class Battle {
     const { state } = this;
     state.elapsed += dt;
     for (const kind of Object.keys(PLANT_RULES) as PlantKind[]) {
-      state.cardCooldowns[kind] = Math.max(0, state.cardCooldowns[kind] - dt);
+      const remaining = state.cardCooldowns[kind] - dt;
+      state.cardCooldowns[kind] = remaining > EPSILON ? remaining : 0;
     }
     for (const plant of state.plants) plant.attackCooldown = Math.max(0, plant.attackCooldown - dt);
     this.produceSun(dt);
@@ -273,6 +319,7 @@ export class Battle {
       state.projectiles.push({ id: this.nextId('pea'), row: plant.row, x: muzzle });
       state.ammo--;
       state.ammoSpent++;
+      state.firedRows.push(plant.row);
       plant.attackCooldown = ATTACK_INTERVAL;
       this.shooterTurn = (index + 1) % shooters.length;
     }

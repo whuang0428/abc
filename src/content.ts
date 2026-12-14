@@ -173,15 +173,20 @@ const LEVEL_TITLES = [
   '我的书包', '更多学习用品', '温暖的家', '家中小物', '出发旅行', '更多交通工具',
   '天空和天气', '自然花园', '数一数', '再数一数', '动起来', '每天的动作',
 ];
-const ZOMBIE_COUNTS = [8, 10, 12, 14, 16, 18];
-const SPAWN_INTERVALS = [20, 19, 17, 15, 13, 11.5];
+
+export const PRESSURE_LEVELS: Pick<Level, 'rows' | 'totalZombies' | 'spawnInterval'>[] = [
+  { rows: 3, totalZombies: 8, spawnInterval: 20 },
+  { rows: 5, totalZombies: 10, spawnInterval: 19 },
+  { rows: 5, totalZombies: 11, spawnInterval: 18 },
+  { rows: 5, totalZombies: 12, spawnInterval: 17 },
+  { rows: 5, totalZombies: 13, spawnInterval: 16 },
+  { rows: 5, totalZombies: 14, spawnInterval: 15 },
+];
 
 export const LEVELS: Level[] = LEVEL_TITLES.map((title, index) => ({
   id: index + 1,
   title,
   theme: WORDS[index * 5].theme,
   wordIds: WORDS.slice(index * 5, index * 5 + 5).map(word => word.id),
-  rows: index === 0 ? 3 : 5,
-  totalZombies: ZOMBIE_COUNTS[Math.min(index, 5)],
-  spawnInterval: SPAWN_INTERVALS[Math.min(index, 5)],
+  ...PRESSURE_LEVELS[Math.min(index, PRESSURE_LEVELS.length - 1)],
 }));

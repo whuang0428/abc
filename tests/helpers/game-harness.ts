@@ -6,7 +6,7 @@ import { Battle, PLANT_RULES } from '../../src/battle.ts';
 import type { BattleOptions } from '../../src/battle.ts';
 import { WORDS, LEVELS, THEMES } from '../../src/content.ts';
 import type { Word } from '../../src/content.ts';
-import { QuestionDeck, eligibleReviewWords } from '../../src/questions.ts';
+import { QuestionDeck, selectReviewWords, eligibleReviewWords } from '../../src/questions.ts';
 import type { Question } from '../../src/questions.ts';
 import * as progressModule from '../../src/progress.ts';
 import type { Progress } from '../../src/progress.ts';
@@ -56,7 +56,9 @@ export class DocumentStub {
   createElement(tagName = 'div'): ElementStub { const element = new ElementStub(this); element.tagName = tagName; return element; }
   addEventListener(type: string, listener: () => void): void { this.listeners.set(type, listener); }
   click(action: string, id?: string): void {
-    const button = id === undefined ? this.actions.get(action) : this.elements.find(e => !e.removed && e.dataset.action === action && e.dataset.id === id);
+    // A modal may temporarily shadow a page button with the same action.
+    const button = id === undefined ? this.actions.get(action) ?? this.elements.findLast(e => e.matchesAction(action))
+      : this.elements.find(e => e.matchesAction(action) && e.dataset.id === id);
     assert.ok(button, `Expected rendered ${action} ${id ?? ''} button`);
     this.app.listeners.get('click')!({ target: button });
   }
@@ -102,6 +104,7 @@ export class ElementStub {
   set innerHTML(value: string) { this.document.write('innerHTML'); this.markup = value; this.bar = value.includes('health-bar') ? new ElementStub(this.document) : null; this.onMarkup?.(value); }
   setAttribute(name: string, value: string): void { this.document.write('setAttribute'); this.attributes[name] = value; }
   getAttribute(name: string): string | null { return this.attributes[name] ?? null; }
+  matchesAction(action: string): boolean { return !this.removed && this.dataset.action === action; }
   matches(selector: string): boolean { return !this.removed && (selector.startsWith('.') ? this.classes.has(selector.slice(1)) : selector === this.tagName); }
   closest(selector: string): ElementStub | null { return selector === '[data-action]' ? this : selector === '.overlay-backdrop' && this.inOverlay ? this : null; }
   querySelector(selector: string): ElementStub | null {
@@ -173,7 +176,7 @@ export function createHarness(mainSource = readSource('main'), initialProgress?:
   const api = runInNewContext(`${strip(readSource('renderer'))}\n${strip(mainSource)}\n({ audio, openLevel, begin, answer, pause, resume, frame, drawBattle, home, continueMistake,
     state: () => ({ view, learnReady, learnIndex, audioPlaying, questionReady, battle, question, progress,
       pauseReasons, mistakeDelayDone, mistakeAudioDone, lastQuestionAt, battleSuspended, deck }) })`, {
-    ...progressModule, WORDS, LEVELS, THEMES, Battle: HarnessBattle, PLANT_RULES, QuestionDeck, eligibleReviewWords,
+    ...progressModule, WORDS, LEVELS, THEMES, Battle: HarnessBattle, PLANT_RULES, QuestionDeck, selectReviewWords, eligibleReviewWords,
     preloadImages: (urls: string[]) => { images.calls.push(urls); return images.gate ?? Promise.resolve(); },
     AudioBus: ControlledAudio, document, localStorage, HTMLButtonElement: ElementStub, window,
     performance: { now: () => now },

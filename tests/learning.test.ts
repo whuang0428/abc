@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import {
   freshProgress, recordFirstChoice, recordAssistedCompletion, completeLevel,
   loadProgress, saveProgress, validProgress, STORAGE_KEY, LEGACY_STORAGE_KEY,
+  growthStage, studySummary, localDay,
 } from '../src/progress.ts';
-import { QuestionDeck, eligibleReviewWords } from '../src/questions.ts';
+import { QuestionDeck, eligibleReviewWords, selectReviewWords } from '../src/questions.ts';
 import { WORDS, LEVELS, THEMES } from '../src/content.ts';
 import { existsSync, readFileSync } from 'node:fs';
 
@@ -46,8 +47,8 @@ test('120 unique words form 24 five-word lessons; the original six lessons remai
     assert.equal(level.wordIds.length, 5);
     assert.ok(level.wordIds.every(id => WORDS.find(w => w.id === id)?.theme === level.theme));
     assert.equal(level.rows, index === 0 ? 3 : 5);
-    assert.equal(level.totalZombies, [8, 10, 12, 14, 16, 18][Math.min(index, 5)]);
-    assert.equal(level.spawnInterval, [20, 19, 17, 15, 13, 11.5][Math.min(index, 5)]);
+    assert.equal(level.totalZombies, [8, 10, 11, 12, 13, 14][Math.min(index, 5)]);
+    assert.equal(level.spawnInterval, [20, 19, 18, 17, 16, 15][Math.min(index, 5)]);
   }
   for (const word of WORDS) {
     assert.ok(word.ipa.startsWith('/') && word.ipa.endsWith('/'), word.id);
@@ -314,4 +315,161 @@ test('statistics stop at the safe integer limit rather than writing unrepresenta
   assert.equal(p.stats.cat.firstCorrect, 0);
   assert.equal(p.stats.cat.lastPracticed, 100);
   assert.ok(validProgress(p, ids));
+});
+
+const dayAt = (offset: number, hour = 12) => new Date(2026, 2, 7 + offset, hour).getTime();
+
+test('short practice rotates across all 120 words and covers each chosen set with two intervening answers', () => {
+  const p = freshProgress();
+  p.seen = [...ids];
+  const practiced = new Set<string>();
+  let time = dayAt(0);
+  for (let round = 0; round < 24; round++) {
+    const selected = selectReviewWords(WORDS, p, 5, time);
+    assert.equal(selected.length, 5);
+    const deck = new QuestionDeck(selected, WORDS, p, () => .9);
+    for (let index = 0; index < 5; index++) {
+      const q = deck.next();
+      assert.ok(selected.includes(q.word));
+      assert.ok(!p.recentAnswered.includes(q.word.id));
+      assert.ok(!practiced.has(q.word.id));
+      practiced.add(q.word.id);
+      recordFirstChoice(p, q.word.id, true, time++);
+    }
+  }
+  assert.equal(practiced.size, 120);
+  for (let size = 3; size <= 5; size++) {
+    const current = WORDS.filter(word => p.recentAnswered.includes(word.id)).concat(WORDS.filter(word =>
+      !p.recentAnswered.includes(word.id)).slice(0, size - 2));
+    const deck = new QuestionDeck(current, WORDS, p, () => 0.99);
+    const answers = new Set<string>();
+    for (let index = 0; index < size; index++) {
+      const q = deck.next();
+      assert.ok(!p.recentAnswered.includes(q.word.id));
+      answers.add(q.word.id);
+      recordFirstChoice(p, q.word.id, true, time++);
+    }
+    assert.deepEqual(answers, new Set(current.map(w => w.id)));
+  }
+});
+
+test('review priorities reserve a place for neglected words, and partial themes are omitted', () => {
+  const p = freshProgress();
+  p.seen = ['cat', 'dog', 'apple'];
+  assert.deepEqual(selectReviewWords(WORDS, p), []);
+  p.seen = [...WORDS.slice(0, 10).map(w => w.id), 'apple'];
+  recordFirstChoice(p, 'cat', true, dayAt(0));
+  recordFirstChoice(p, 'dog', false, dayAt(1));
+  recordFirstChoice(p, 'rabbit', true, dayAt(1));
+  assert.deepEqual(selectReviewWords(WORDS, p, 3, dayAt(1)).map(w => w.id), ['dog', 'cat', 'fish']);
+  for (const word of WORDS.slice(3, 8)) recordFirstChoice(p, word.id, false, dayAt(1));
+  const chosen = selectReviewWords(WORDS, p, 5, dayAt(1));
+  assert.equal(chosen.filter(w => p.stats[w.id]?.needsReview).length, 4);
+  assert.equal(chosen[4].id, 'horse');
+  assert.equal(selectReviewWords(WORDS, p, 0).length, 0);
+  assert.equal(selectReviewWords(WORDS, p, 50).length, 5);
+});
+
+test('a persistently missed old word cannot take every old slot or starve easier current words', () => {
+  const p = freshProgress();
+  p.seen = WORDS.slice(0, 10).map(w => w.id);
+  recordFirstChoice(p, 'cat', false, dayAt(0));
+  const deck = new QuestionDeck(WORDS.slice(5, 10), WORDS, p, () => .7);
+  const old = [];
+  for (let i = 0; i < 29; i++) {
+    const q = deck.next();
+    if (deck.targetWords.slice(5).includes(q.word)) old.push(q.word.id);
+    recordFirstChoice(p, q.word.id, !['cat', 'cow', 'pig', 'sheep'].includes(q.word.id), dayAt(1) + i);
+  }
+  assert.deepEqual(old, ['cat', 'dog', 'rabbit', 'cat', 'dog', 'rabbit']);
+  assert.ok(p.stats.horse.attempts > 1 && p.stats.panda.attempts > 1);
+});
+
+test('daily summary distinguishes first delayed recall from same-day retries and preserves growth after errors', () => {
+  const p = freshProgress();
+  p.seen = ['cat', 'dog', 'fish'];
+  const answer = (day: number, correct = true) => recordFirstChoice(p, 'cat', correct, dayAt(day), 'dog');
+  assert.equal(growthStage(p.stats.cat), 0);
+  answer(0);
+  assert.equal(growthStage(p.stats.cat), 1);
+  for (const id of ['dog', 'fish', 'cat']) recordFirstChoice(p, id, true, dayAt(0, 23));
+  assert.equal(growthStage(p.stats.cat), 2);
+  assert.deepEqual(studySummary(p, dayAt(0, 23)), {
+    todayAttempts: 4, todayCorrect: 4, todayWords: 3, delayedAttempts: 0, delayedCorrect: 0,
+    confusions: [], due: 0,
+  });
+  assert.equal(studySummary(p, dayAt(1, 0)).due, 3);
+  assert.equal(studySummary(p, dayAt(1, 0)).todayWords, 0);
+  answer(1, false); answer(1);
+  assert.equal(studySummary(p, dayAt(1)).confusions.length, 0);
+  answer(1, false);
+  recordFirstChoice(p, 'dog', true, dayAt(1), 'dog');
+  recordFirstChoice(p, 'dog', false, dayAt(1), 'cat');
+  assert.deepEqual(studySummary(p, dayAt(1)), {
+    todayAttempts: 5, todayCorrect: 2, todayWords: 2, delayedAttempts: 2, delayedCorrect: 1,
+    confusions: [{ target: 'cat', selected: 'dog', count: 2 }], due: 3,
+  });
+  assert.equal(growthStage(p.stats.cat), 2);
+  answer(2); answer(2);
+  assert.equal(growthStage(p.stats.cat), 3);
+  answer(3);
+  assert.equal(growthStage(p.stats.cat), 4);
+  answer(3, false);
+  assert.equal(growthStage(p.stats.cat), 4);
+  assert.equal(p.stats.cat.needsReview, true);
+  assert.equal(studySummary(p, dayAt(3)).delayedCorrect, 1);
+  assert.ok(validProgress(p, ids));
+  const storage = memoryStorage();
+  assert.ok(saveProgress(storage, p));
+  assert.deepEqual(loadProgress(storage, ids).progress, p);
+});
+
+test('scheduled intervals advance on due days, early answers keep the deadline and any miss resets it', () => {
+  const p = freshProgress();
+  const answer = (day: number, correct = true) => recordFirstChoice(p, 'cat', correct, dayAt(day), 'dog');
+  assert.equal(localDay(dayAt(2, 0)) - localDay(dayAt(0, 23)), 2);
+  for (const [day, gap] of [[0, 1], [1, 3], [4, 7], [11, 14], [25, 30], [55, 30]]) {
+    answer(day);
+    const dueDay = localDay(dayAt(day + gap));
+    assert.equal(p.stats.cat.daily?.dueDay, dueDay);
+    answer(day);
+    if (gap > 1) answer(day + 1);
+    assert.equal(p.stats.cat.daily?.dueDay, dueDay);
+    assert.equal(studySummary(p, dayAt(day + gap - 1, 23)).due, 0);
+    assert.equal(studySummary(p, dayAt(day + gap, 0)).due, 1);
+    assert.ok(validProgress(p, ids));
+  }
+  answer(57, false);
+  assert.equal(p.stats.cat.daily?.dueDay, localDay(dayAt(58)));
+  assert.equal(p.stats.cat.daily?.step, 0);
+  assert.ok(validProgress(p, ids));
+});
+
+test('old saves do not invent past delayed successes and invalid daily records cannot overwrite storage', () => {
+  const p = freshProgress();
+  p.seen = ['cat', 'dog'];
+  p.stats.cat = {
+    attempts: 2, firstCorrect: 2, assisted: 0, lastPracticed: dayAt(0), needsReview: false,
+    reviewStreak: 2, starEarned: true,
+  };
+  assert.ok(validProgress(p, ids));
+  assert.equal(studySummary(p, dayAt(0)).todayAttempts, 0);
+  assert.equal(studySummary(p, dayAt(1)).delayedAttempts, 0);
+  recordFirstChoice(p, 'cat', false, dayAt(1), 'dog');
+  assert.equal(studySummary(p, dayAt(1)).delayedAttempts, 1);
+  const d = p.stats.cat.daily!;
+  const invalid = [
+    { daily: null }, { daily: { ...d, attempts: 4 } }, { daily: { ...d, correct: -1 } },
+    { daily: { ...d, delayed: true } }, { daily: { ...d, recalls: 3 } }, { daily: { ...d, step: -1 } },
+    { daily: { ...d, day: .2 } }, { daily: { ...d, dueDay: d.day } }, { daily: { ...d, dueDay: d.day + 40 } },
+    { confusions: null }, { confusions: { dog: 0 } }, { confusions: { dog: 1.5 } }, { confusions: { cat: 1 } },
+    { confusions: { unknown: 1 } }, { confusions: { dog: 1, fish: 1 } },
+  ];
+  for (const fields of invalid) {
+    const raw = JSON.stringify({ ...p, stats: { cat: { ...p.stats.cat, ...fields } } });
+    const storage = memoryStorage([[STORAGE_KEY, raw]]);
+    assert.equal(loadProgress(storage, ids).status, 'corrupt', raw);
+    assert.equal(storage.writes(), 0);
+    assert.equal(storage.getItem(STORAGE_KEY), raw);
+  }
 });

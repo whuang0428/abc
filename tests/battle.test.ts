@@ -107,6 +107,7 @@ test('plants respect cost, exact card cooldown, occupancy, bounds and shovel ret
   assert.equal(battle.state.cardCooldowns.shooter, 7.5);
   assert.equal(battle.plant('shooter', 4, 4), false);
   battle.update(7.5);
+  assert.equal(battle.state.cardCooldowns.shooter, 0);
   assert.equal(battle.plant('shooter', 4, 4), true);
   for (const [row, col] of [[-1, 0], [5, 0], [0, 5], [0, -1], [0.5, 1], [0, NaN], [Infinity, 0]]) {
     assert.equal(battle.plant('wall', row, col), false);
@@ -183,6 +184,98 @@ test('scarce ammunition rotates between ready shooters instead of starving later
   }
   assert.deepEqual(roads, [0, 1, 2, 0, 1, 2]);
   assert.equal(battle.state.ammoSpent, 6);
+});
+
+test('firing roads include simultaneous shots even after a close hit in the same frame', () => {
+  const battle = fundedBattle();
+  battle.plant('shooter', 0, 0);
+  battle.update(7.5);
+  battle.plant('shooter', 2, 0);
+  battle.state.zombies = [zombie('near', 0, 0.45), zombie('far', 2)];
+  battle.state.ammo = 2;
+  battle.update(0.1);
+  assert.deepEqual(battle.state.firedRows, [0, 2]);
+  assert.equal(battle.state.ammoSpent, 2);
+  assert.equal(battle.state.zombies[0].hp, 2);
+  assert.deepEqual(battle.state.projectiles.map(pea => pea.row), [2]);
+  battle.update(0.1);
+  assert.deepEqual(battle.state.firedRows, []);
+});
+
+test('first listening freezes the entire world and the next three foreground seconds run at half speed', () => {
+  const setup = () => {
+    const battle = fundedBattle();
+    const row = battle.state.spawnSchedule[0].row;
+    battle.update(29);
+    battle.plant('shooter', row, 0);
+    battle.plant('sunflower', row, 1);
+    battle.grantAmmo('previous');
+    battle.update(1);
+    return battle;
+  };
+  const battle = setup(), baseline = setup();
+  assert.equal(battle.state.projectiles.length, 1);
+  battle.beginQuestion();
+  battle.update(20);
+  assert.equal(battle.focus, 'listening');
+  assert.deepEqual(battle.state, baseline.state);
+  battle.finishPrompt();
+  battle.update(1);
+  baseline.update(0.5);
+  assert.equal(battle.focus, 'thinking');
+  assert.deepEqual(battle.state, baseline.state);
+  battle.setPaused(true);
+  battle.update(100);
+  battle.setPaused(false);
+  battle.beginQuestion();
+  battle.finishPrompt();
+  battle.update(2);
+  baseline.update(1);
+  assert.equal(battle.focus, null);
+  assert.deepEqual(battle.state, baseline.state);
+  battle.update(2);
+  baseline.update(2);
+  assert.deepEqual(battle.state, baseline.state);
+});
+
+test('only the first replay per question freezes time, capped at two unpaused seconds or clip end', () => {
+  const battle = fundedBattle();
+  battle.plant('shooter', 0, 0);
+  battle.beginQuestion();
+  battle.finishPrompt();
+  battle.beginReplay();
+  battle.update(1);
+  battle.setPaused(true);
+  battle.update(30);
+  battle.setPaused(false);
+  battle.beginReplay();
+  battle.update(0.9);
+  assert.equal(battle.state.elapsed, 0);
+  assert.equal(battle.focus, 'listening');
+  battle.update(4.1); // Last 0.1 replay second, three half-speed seconds, one normal second.
+  assert.ok(Math.abs(battle.state.elapsed - 2.5) < 1e-7);
+  assert.equal(battle.focus, null);
+  battle.finishPrompt();
+  battle.beginReplay();
+  battle.beginQuestion();
+  battle.update(1);
+  assert.ok(Math.abs(battle.state.elapsed - 3.5) < 1e-7);
+  battle.endQuestion();
+  battle.beginQuestion();
+  battle.finishPrompt();
+  battle.beginReplay();
+  battle.update(0.3);
+  battle.finishPrompt();
+  assert.equal(battle.focus, 'thinking');
+  battle.beginReplay();
+  battle.update(1);
+  assert.ok(Math.abs(battle.state.elapsed - 4) < 1e-7);
+  battle.endQuestion();
+  battle.finishPrompt();
+  battle.beginReplay();
+  battle.update(1);
+  assert.equal(battle.focus, null);
+  assert.ok(Math.abs(battle.state.elapsed - 5) < 1e-7);
 });
 
 test('multiple shooters reserve in-flight damage instead of overshooting the first enemy', () => {

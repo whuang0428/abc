@@ -1,19 +1,15 @@
 import { pathToFileURL } from 'node:url';
 import { Battle } from '../src/battle.ts';
 import type { BattleOptions } from '../src/battle.ts';
+import { PRESSURE_LEVELS } from '../src/content.ts';
 
-export const PRESSURE_LEVELS: BattleOptions[] = [
-  { rows: 3, totalZombies: 8, spawnInterval: 20 },
-  { rows: 5, totalZombies: 10, spawnInterval: 19 },
-  { rows: 5, totalZombies: 12, spawnInterval: 17 },
-  { rows: 5, totalZombies: 14, spawnInterval: 15 },
-  { rows: 5, totalZombies: 16, spawnInterval: 13 },
-  { rows: 5, totalZombies: 18, spawnInterval: 11.5 },
-];
+export { PRESSURE_LEVELS };
 
 export interface PlayOptions extends BattleOptions {
   accuracy: number;
+  /** From question appearance, including listening. Infinity models no submissions. */
   responseSeconds: number;
+  promptSeconds?: number;
   wallUnlocked: boolean;
   step?: number;
   answer?: (questionNumber: number) => boolean;
@@ -65,19 +61,32 @@ export function simulatePlay(options: PlayOptions): PlayResult {
   let rng = (options.seed ?? 1) ^ 0xA5A5A5A5;
   const random = () => ((rng = Math.imul(rng, 1664525) + 1013904223 >>> 0) / 4294967296);
   let nextQuestionAt = 0;
-  let pending: { id: string; appearedAt: number; answerAt: number } | null = null;
+  let pending: { id: string; appearedAt: number; heardAt: number; answerAt: number } | null = null;
   let answers = 0;
   let correctAnswers = 0;
   let explanationSeconds = 0;
   let frames = 0;
   const step = options.step ?? 0.1;
+  const prompt = options.promptSeconds ?? 1;
+  if (!Number.isFinite(step) || step <= 1e-7 || !Number.isFinite(prompt) || prompt < 0 || !(options.responseSeconds >= 0)) {
+    throw new RangeError('Invalid simulation timing');
+  }
   battle.start();
   while (battle.state.phase === 'playing' && battle.state.elapsed < 700) {
+    // Playback and deliberation use foreground seconds. Spawn, production and
+    // the eight-second question gap all use the shared protected world clock.
+    const now = frames * step;
     tendGarden(battle, options.wallUnlocked);
     if (!pending && battle.canAsk && battle.state.elapsed + 1e-8 >= nextQuestionAt) {
-      pending = { id: `question-${answers + 1}`, appearedAt: battle.state.elapsed, answerAt: battle.state.elapsed + options.responseSeconds };
+      battle.beginQuestion();
+      pending = {
+        id: `question-${answers + 1}`, appearedAt: battle.state.elapsed,
+        heardAt: now + prompt, answerAt: now + Math.max(prompt, options.responseSeconds),
+      };
     }
-    if (pending && battle.state.elapsed + 1e-8 >= pending.answerAt) {
+    if (pending && battle.focus === 'listening' && now + 1e-8 >= pending.heardAt) battle.finishPrompt();
+    if (pending && now + 1e-8 >= pending.answerAt) {
+      battle.endQuestion();
       const correct = options.answer?.(answers + 1) ?? random() < options.accuracy;
       answers++;
       if (correct) {
@@ -85,12 +94,12 @@ export function simulatePlay(options: PlayOptions): PlayResult {
         correctAnswers++;
       } else {
         battle.setPaused(true);
-        battle.update(3);
-        explanationSeconds += 3;
+        battle.update(Math.max(3, prompt));
+        explanationSeconds += Math.max(3, prompt);
         battle.setPaused(false);
       }
       options.onAnswer?.(correct, pending.id, battle);
-      nextQuestionAt = Math.max(pending.appearedAt + 8, battle.state.elapsed + (correct ? 1.4 : 0));
+      nextQuestionAt = Math.max(pending.appearedAt + 8, battle.state.elapsed + (correct ? Math.max(1.4, prompt) : 0));
       pending = null;
     }
     const before = battle.state.elapsed;
@@ -101,7 +110,7 @@ export function simulatePlay(options: PlayOptions): PlayResult {
   return {
     outcome: battle.state.phase,
     activeSeconds: battle.state.elapsed,
-    modeledWallSeconds: battle.state.elapsed + explanationSeconds,
+    modeledWallSeconds: frames * step + explanationSeconds,
     failureRow: battle.state.phase === 'lost' ? battle.state.zombies.find(enemy => enemy.x <= -0.5 + 1e-8)?.row ?? null : null,
     answers, correct: correctAnswers, ammoSpent: battle.state.ammoSpent,
     rescuesUsed: battle.state.rescues.filter(available => !available).length,
@@ -109,11 +118,16 @@ export function simulatePlay(options: PlayOptions): PlayResult {
   };
 }
 
-const median = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
-export function comparePolicies(seedCount = 30): object[] {
+function median(values: number[]): number {
+  values.sort((a, b) => a - b);
+  return (values[Math.floor((values.length - 1) / 2)] + values[Math.floor(values.length / 2)]) / 2;
+}
+export function comparePolicies(seedCount = 100): object[] {
   return PRESSURE_LEVELS.flatMap((config, index) => [
     { name: 'attentive-85-percent', accuracy: 0.85, responseSeconds: 6 },
+    { name: 'deliberate-85-percent', accuracy: 0.85, responseSeconds: 10 },
     { name: 'uniform-fast-guess', accuracy: 1 / 3, responseSeconds: 1 },
+    { name: 'no-submissions', accuracy: 0, responseSeconds: Infinity },
   ].map(policy => {
     const games = Array.from({ length: seedCount }, (_, seed) => simulatePlay({ ...config, ...policy, seed, wallUnlocked: index >= 2 }));
     return {
@@ -123,6 +137,7 @@ export function comparePolicies(seedCount = 30): object[] {
       unfinished: games.filter(game => game.outcome !== 'won' && game.outcome !== 'lost').length,
       medianActiveSeconds: Math.round(median(games.map(game => game.activeSeconds)) * 10) / 10,
       medianModeledWallSeconds: Math.round(median(games.map(game => game.modeledWallSeconds)) * 10) / 10,
+      medianAnswers: median(games.map(game => game.answers)),
       medianAmmoSpent: median(games.map(game => game.ammoSpent)),
       medianRescuesUsed: median(games.map(game => game.rescuesUsed)),
       failureRows: Array.from({ length: config.rows }, (_, row) => games.filter(game => game.failureRow === row).length),
@@ -132,7 +147,7 @@ export function comparePolicies(seedCount = 30): object[] {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   console.log(JSON.stringify({
-    caveat: 'Seeded domain simulations, not child playtests. Both policies collect every sun immediately and use the same visible-threat gardening. Wrong explanations add exactly 3 wall seconds; real narration, resource loading and human gardening time are not modeled. Failure rows are zero-based.',
+    caveat: 'Seeds 0–99. All policies collect each sun immediately and use the same visible-threat gardening. Responses take 6, 10 or 1 seconds including an assumed 1-second prompt, or no submission. Explanations add 3 wall seconds. Actual audio, manual replay, resource loading and human gardening delays are unmeasured. Failure rows are zero-based.',
     policies: comparePolicies(),
   }, null, 2));
 }
