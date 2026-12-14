@@ -99,6 +99,8 @@ function footer(): string {
 }
 
 function leave(): void {
+  // A lesson opened from the bottom of the garden list starts at its own header.
+  window.scrollTo(0, 0);
   stopLoop();
   clearMistakeTimer();
   token++;
@@ -526,7 +528,9 @@ function parent(): void {
 function toast(message: string): void {
   document.querySelector('.toast')?.remove();
   const element = document.createElement('div'); element.className = 'toast'; element.setAttribute('role', 'status'); element.textContent = message;
-  app.append(element); setTimeout(() => element.remove(), 2700);
+  const bar = view === 'battle' ? '.play-header' : '.practice-heading';
+  (battleSuspended ? app : document.querySelector(bar) ?? app).append(element);
+  setTimeout(() => element.remove(), 2700);
 }
 
 function checkOrientation(): void {

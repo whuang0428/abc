@@ -10,6 +10,19 @@ const seen = (count: number) => {
   return initial;
 };
 
+test('opening a late garden and returning home both reset the previous page scroll', () => {
+  const initial = seen(120);
+  initial.completed = LEVELS.map(level => level.id);
+  const h = createHarness(undefined, initial);
+  h.window.scrollY = 1120;
+  h.document.click('level', '24');
+  assert.equal(h.api.state().view, 'learn');
+  assert.equal(h.window.scrollY, 0);
+  h.window.scrollY = 50;
+  h.document.click('home');
+  assert.equal(h.window.scrollY, 0);
+});
+
 test('only the completed lesson image and sound mark a word seen, including after retry', async () => {
   const h = createHarness();
   const savedWords = () => JSON.parse(h.saved.get(STORAGE_KEY)!).seen;
@@ -45,6 +58,8 @@ test('live guidance starts with the actual lawn and preserves the single reward 
   h.document.click('plant', '0,1'); h.frames(1);
   assert.equal(state.plants.length, 1);
   assert.equal(h.api.state().progress.tutorialDone, true);
+  const hint = h.document.querySelector('.toast')!;
+  assert.equal(hint.parent, h.document.querySelector('.play-header'), 'Use the header gap, not a floating box over battle progress');
   const t = state.elapsed;
   h.frames(14); assert.equal(state.elapsed, t);
   h.api.audio.finish(); await flush(); h.frames(10);
@@ -52,6 +67,7 @@ test('live guidance starts with the actual lawn and preserves the single reward 
   const word = h.api.state().question!.word.id;
   h.document.click('question-audio'); h.frames(10);
   assert.ok(Math.abs(state.elapsed - t - .5) < 1e-6);
+  assert.equal(hint.removed, true);
   h.api.audio.finish(); await flush();
   h.document.click('question-audio'); h.frames(10);
   assert.ok(Math.abs(state.elapsed - t - 1) < 1e-6, 'another replay cannot renew the freeze');

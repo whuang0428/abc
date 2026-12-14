@@ -169,7 +169,12 @@ export function createHarness(mainSource = readSource('main'), initialProgress?:
   const raf = new Map<number, (now: number) => void>();
   const timers = new Map<number, { at: number; action: () => void }>();
   const windowListeners = new Map<string, (event: Record<string, unknown>) => void>();
-  const window = { innerWidth: 1024, innerHeight: 600, location: { reload: () => {} }, addEventListener: (type: string, callback: (event: Record<string, unknown>) => void) => windowListeners.set(type, callback) };
+  const window = {
+    innerWidth: 1024, innerHeight: 600, scrollY: 0,
+    scrollTo(_x: number, y: number) { this.scrollY = y; },
+    location: { reload: () => {} },
+    addEventListener: (type: string, callback: (event: Record<string, unknown>) => void) => windowListeners.set(type, callback),
+  };
   const HarnessBattle = battleSeed === undefined ? Battle : class extends Battle {
     constructor(options: BattleOptions) { super({ ...options, seed: battleSeed }); }
   };

@@ -32,8 +32,17 @@ class FakeAudioContext {
   sources: FakeSource[] = [];
   oscillators: Array<FakeSource & { frequency: { value: number }; type: string }> = [];
   decodes = 0;
+  channels = [new Float32Array(480)];
+  reads = 0;
   async resume() { this.state = 'running'; }
-  async decodeAudioData(data: ArrayBuffer) { this.decodes++; return { data }; }
+  async decodeAudioData(data: ArrayBuffer) {
+    this.decodes++;
+    const channels = this.channels;
+    return {
+      data, numberOfChannels: channels.length, sampleRate: 48_000,
+      getChannelData: (i: number) => { this.reads++; return channels[i]; },
+    };
+  }
   createGain() { return new FakeGain(); }
   createOscillator() {
     const oscillator = Object.assign(new FakeSource(), { frequency: { value: 0 }, type: '' });
@@ -97,6 +106,47 @@ test('a word completes only after its source naturally ends and reuses its decod
   context.sources[1].finish();
   assert.equal(await replay, true);
   assert.deepEqual(requests, [`./${WORDS[0].audio}?v=commons-20261205`]);
+  assert.equal(context.reads, 1, 'Gain is measured once and cached with the decoded word');
+  assert.equal(context.sources[1].buffer, context.sources[0].buffer);
+});
+
+test('quiet and loud words approach the same RMS without boosting long silent gaps', async t => {
+  const { bus, context } = setup(t);
+  for (const [i, level] of [0.03, 0.25].entries()) {
+    const data = new Float32Array(480 * 30);
+    data.fill(level, 480, 960);
+    const original = data.slice();
+    context.channels = [data];
+    const playing = bus.say(WORDS[i]);
+    await audioReady();
+    const source = context.sources[i];
+    assert.ok(Math.abs(source.connectedGain!.gain.value * level - 0.076) < 1e-6);
+    assert.deepEqual(data, original, 'The decoded samples are unchanged');
+    source.finish();
+    assert.equal(await playing, true);
+  }
+});
+
+test('silent and low-noise buffers stay unboosted, quiet words are capped and stereo peaks have headroom', async t => {
+  const { bus, context } = setup(t);
+  const flat = (v: number) => new Float32Array(960).fill(v);
+  const right = flat(0.03);
+  right[right.length - 1] = -1.125;
+  const cases = [
+    { channels: [flat(0)], expected: 0.85 },
+    { channels: [flat(0.005)], expected: 0.85 },
+    { channels: [flat(0.015)], expected: 3.4 },
+    { channels: [flat(0.03), right], expected: 0.8 / 1.125 },
+  ];
+  for (const [i, { channels, expected }] of cases.entries()) {
+    context.channels = channels;
+    const playing = bus.say(WORDS[i]);
+    await audioReady();
+    const source = context.sources[i];
+    assert.equal(source.connectedGain!.gain.value, expected);
+    source.finish();
+    assert.equal(await playing, true);
+  }
 });
 
 test('stopping a playing word reports cancellation instead of completing its learning gate', async t => {
@@ -248,7 +298,7 @@ test('interruption while loading never starts an inaudible source in a suspended
 test('a stalled decoder also times out and frees the loading entry for retry', async t => {
   const { bus, context, requests } = setup(t);
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const decoded = deferred<{ data: ArrayBuffer }>();
+  const decoded = deferred<Awaited<ReturnType<FakeAudioContext['decodeAudioData']>>>();
   const decode = context.decodeAudioData.bind(context);
   context.decodeAudioData = () => decoded.promise;
   const failed = assert.rejects(bus.say(WORDS[0]), /超时/);
@@ -261,7 +311,7 @@ test('a stalled decoder also times out and frees the loading entry for retry', a
   assert.equal(requests.length, 2);
   context.sources[0].finish();
   assert.equal(await retry, true);
-  decoded.resolve({ data: new ArrayBuffer(0) });
+  decoded.resolve(await decode(new ArrayBuffer(0)));
   await audioReady();
   assert.equal(context.sources.length, 1);
 });

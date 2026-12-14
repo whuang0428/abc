@@ -3,9 +3,34 @@ import type { Word } from './content.ts';
 // Bump when replacing recordings at the same public paths so cached audio expires.
 const RECORDING_VERSION = 'commons-20261205';
 
+/** Measure each recording once. Ignore quiet 10 ms frames below -50 dBFS
+ * so long pauses do not inflate gain. Apply one constant gain for the word. */
+function wordGain(buffer: AudioBuffer): number {
+  const frame = Math.round(buffer.sampleRate / 100);
+  let energy = 0, samples = 0, peak = 0;
+  for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
+    const data = buffer.getChannelData(channel);
+    for (let start = 0; start < data.length; start += frame) {
+      const end = Math.min(start + frame, data.length);
+      let sum = 0;
+      for (let i = start; i < end; i++) {
+        sum += data[i] * data[i];
+        peak = Math.max(peak, Math.abs(data[i]));
+      }
+      if (sum > (end - start) * 1e-5) {
+        energy += sum;
+        samples += end - start;
+      }
+    }
+  }
+  if (!samples || peak < 0.01) return 0.85;
+  // Target -22.4 dBFS RMS, at most 4x the previous gain and 0.8 peak.
+  return Math.min(0.076 / Math.sqrt(energy / samples), 3.4, 0.8 / peak);
+}
+
 export class AudioBus {
   private context: AudioContext | null = null;
-  private buffers = new Map<string, AudioBuffer>();
+  private buffers = new Map<string, { buffer: AudioBuffer; gain: number }>();
   private loading = new Map<string, Promise<void>>();
   private current: AudioBufferSourceNode | null = null;
   private pending: { resolve: (completed: boolean) => void; reject: (error: unknown) => void } | null = null;
@@ -53,7 +78,7 @@ export class AudioBus {
       if (!response.ok) throw new Error(`单词 ${word.english} 的声音没有加载成功`);
       return this.context!.decodeAudioData(await response.arrayBuffer());
     })(), () => controller.abort());
-    this.buffers.set(word.id, decoded);
+    this.buffers.set(word.id, { buffer: decoded, gain: wordGain(decoded) });
   }
 
   stop(): void {
@@ -93,9 +118,10 @@ export class AudioBus {
     const context = this.context!;
     if (context.state !== 'running') throw new Error('声音被系统暂停，请点击重试');
     const source = context.createBufferSource();
-    source.buffer = this.buffers.get(word.id)!;
+    const recording = this.buffers.get(word.id)!;
+    source.buffer = recording.buffer;
     const gain = context.createGain();
-    gain.gain.value = 0.85;
+    gain.gain.value = recording.gain;
     this.gain = gain;
     source.connect(gain).connect(context.destination);
     this.current = source;
