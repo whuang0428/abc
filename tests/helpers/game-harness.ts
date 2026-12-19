@@ -8,6 +8,7 @@ import { WORDS, LEVELS, THEMES } from '../../src/content.ts';
 import type { Word } from '../../src/content.ts';
 import { QuestionDeck, selectReviewWords, eligibleReviewWords } from '../../src/questions.ts';
 import type { Question } from '../../src/questions.ts';
+import { BATTLE_ART, gardenFile } from '../../src/assets.ts';
 import * as progressModule from '../../src/progress.ts';
 import type { Progress } from '../../src/progress.ts';
 
@@ -181,7 +182,7 @@ export function createHarness(mainSource = readSource('main'), initialProgress?:
   const api = runInNewContext(`${strip(readSource('renderer'))}\n${strip(mainSource)}\n({ audio, openLevel, begin, answer, pause, resume, frame, drawBattle, home, continueMistake,
     state: () => ({ view, learnReady, learnIndex, audioPlaying, questionReady, battle, question, progress,
       pauseReasons, mistakeDelayDone, mistakeAudioDone, lastQuestionAt, battleSuspended, deck }) })`, {
-    ...progressModule, WORDS, LEVELS, THEMES, Battle: HarnessBattle, PLANT_RULES, QuestionDeck, selectReviewWords, eligibleReviewWords,
+    ...progressModule, BATTLE_ART, gardenFile, WORDS, LEVELS, THEMES, Battle: HarnessBattle, PLANT_RULES, QuestionDeck, selectReviewWords, eligibleReviewWords,
     preloadImages: (urls: string[]) => { images.calls.push(urls); return images.gate ?? Promise.resolve(); },
     AudioBus: ControlledAudio, document, localStorage, HTMLButtonElement: ElementStub, window,
     performance: { now: () => now },

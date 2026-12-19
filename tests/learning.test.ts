@@ -44,6 +44,7 @@ test('120 unique words form 24 five-word lessons; the original six lessons remai
   assert.deepEqual(LEVELS.flatMap(l => l.wordIds), WORDS.map(w => w.id));
   for (const [index, level] of LEVELS.entries()) {
     assert.equal(level.id, index + 1);
+    assert.equal(level.theme, Object.keys(THEMES)[Math.floor(index / 2)]);
     assert.equal(level.wordIds.length, 5);
     assert.ok(level.wordIds.every(id => WORDS.find(w => w.id === id)?.theme === level.theme));
     assert.equal(level.rows, index === 0 ? 3 : 5);

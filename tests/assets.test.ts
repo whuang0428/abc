@@ -1,6 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { preloadImages } from '../src/assets.ts';
+import { readFileSync } from 'node:fs';
+import { BATTLE_ART, gardenFile, preloadImages } from '../src/assets.ts';
+import { THEMES } from '../src/content.ts';
+
+test('shared art, victory trophy and twelve optional ornaments are separate WebP files', () => {
+  const names = new Set([...BATTLE_ART, 'trophy', ...Object.keys(THEMES)]);
+  assert.equal(names.size, BATTLE_ART.length + 1 + Object.keys(THEMES).length);
+  for (const name of names) {
+    const bytes = readFileSync(new URL('../public/' + gardenFile(name), import.meta.url));
+    assert.equal(bytes.toString('ascii', 0, 4), 'RIFF', name);
+    assert.equal(bytes.toString('ascii', 8, 12), 'WEBP', name);
+    assert.equal(bytes.readUInt32LE(4) + 8, bytes.length, name);
+  }
+});
 
 class FakeImage {
   onload: (() => void) | null = null;

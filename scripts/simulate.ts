@@ -1,9 +1,11 @@
 import { pathToFileURL } from 'node:url';
-import { Battle } from '../src/battle.ts';
+import { Battle, PLANT_RULES } from '../src/battle.ts';
 import type { BattleOptions } from '../src/battle.ts';
 import { PRESSURE_LEVELS } from '../src/content.ts';
 
 export { PRESSURE_LEVELS };
+
+type Formation = 'single' | 'multi';
 
 export interface PlayOptions extends BattleOptions {
   accuracy: number;
@@ -11,6 +13,7 @@ export interface PlayOptions extends BattleOptions {
   responseSeconds: number;
   promptSeconds?: number;
   wallUnlocked: boolean;
+  formation?: Formation;
   step?: number;
   answer?: (questionNumber: number) => boolean;
   onAnswer?: (correct: boolean, id: string, battle: Battle) => void;
@@ -28,9 +31,8 @@ export interface PlayResult {
   frames: number;
 }
 
-/** Same attentive gardening for both answer policies. Only visible enemies and
- * the six-second warning guide placement; no access to future spawn rows. */
-function tendGarden(battle: Battle, wallUnlocked: boolean): void {
+/** Only visible enemies and the six-second warning guide placement. */
+function tendGarden(battle: Battle, wallUnlocked: boolean, formation: Formation): void {
   const { state } = battle;
   for (const sun of [...state.suns]) battle.collectSun(sun.id);
   const occupied = (row: number, col: number) => state.plants.some(plant => plant.row === row && plant.col === col);
@@ -54,6 +56,17 @@ function tendGarden(battle: Battle, wallUnlocked: boolean): void {
     const wallRow = priorities.find(row => !occupied(row, 3) && !state.zombies.some(enemy => enemy.row === row && enemy.x < 3.45));
     if (wallRow !== undefined) battle.plant('wall', wallRow, 3);
   }
+  if (formation === 'multi' && !state.cardCooldowns.shooter && state.sun >= PLANT_RULES.shooter.cost) {
+    // Keep flowers in column 0 and walls in 3. Reinforce the inner columns first.
+    for (const col of [1, 2, 4]) {
+      const row = priorities.find(row => !occupied(row, col)
+        && !state.zombies.some(enemy => enemy.row === row && enemy.x < col + 0.45));
+      if (row !== undefined) {
+        battle.plant('shooter', row, col);
+        return;
+      }
+    }
+  }
 }
 
 export function simulatePlay(options: PlayOptions): PlayResult {
@@ -76,7 +89,7 @@ export function simulatePlay(options: PlayOptions): PlayResult {
     // Playback and deliberation use foreground seconds. Spawn, production and
     // the eight-second question gap all use the shared protected world clock.
     const now = frames * step;
-    tendGarden(battle, options.wallUnlocked);
+    tendGarden(battle, options.wallUnlocked, options.formation ?? 'single');
     if (!pending && battle.canAsk && battle.state.elapsed + 1e-8 >= nextQuestionAt) {
       battle.beginQuestion();
       pending = {
@@ -122,14 +135,14 @@ function median(values: number[]): number {
   values.sort((a, b) => a - b);
   return (values[Math.floor((values.length - 1) / 2)] + values[Math.floor(values.length / 2)]) / 2;
 }
-export function comparePolicies(seedCount = 100): object[] {
+export function comparePolicies(seedCount = 100, formation: Formation = 'single'): object[] {
   return PRESSURE_LEVELS.flatMap((config, index) => [
     { name: 'attentive-85-percent', accuracy: 0.85, responseSeconds: 6 },
     { name: 'deliberate-85-percent', accuracy: 0.85, responseSeconds: 10 },
     { name: 'uniform-fast-guess', accuracy: 1 / 3, responseSeconds: 1 },
     { name: 'no-submissions', accuracy: 0, responseSeconds: Infinity },
   ].map(policy => {
-    const games = Array.from({ length: seedCount }, (_, seed) => simulatePlay({ ...config, ...policy, seed, wallUnlocked: index >= 2 }));
+    const games = Array.from({ length: seedCount }, (_, seed) => simulatePlay({ ...config, ...policy, seed, formation, wallUnlocked: index >= 2 }));
     return {
       pressureLevel: index + 1, policy: policy.name, games: seedCount,
       wins: games.filter(game => game.outcome === 'won').length,
@@ -147,7 +160,8 @@ export function comparePolicies(seedCount = 100): object[] {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   console.log(JSON.stringify({
-    caveat: 'Seeds 0–99. All policies collect each sun immediately and use the same visible-threat gardening. Responses take 6, 10 or 1 seconds including an assumed 1-second prompt, or no submission. Explanations add 3 wall seconds. Actual audio, manual replay, resource loading and human gardening delays are unmeasured. Failure rows are zero-based.',
+    caveat: 'Seeds 0–99. Both formations collect each sun immediately and use visible threats and warnings. The default uses one shooter per road, the optional comparison up to three. Responses take 6, 10 or 1 seconds including an assumed 1-second prompt, or no submission. Explanations add 3 wall seconds. Actual audio, manual replay, resource loading and human gardening delays are unmeasured. Failure rows are zero-based.',
     policies: comparePolicies(),
+    multiShooterPolicies: process.argv.includes('--compare') ? comparePolicies(100, 'multi') : undefined,
   }, null, 2));
 }

@@ -137,7 +137,8 @@ def main():
         require(all(node.tag.rsplit('}', 1)[-1] in ('svg', 'title', 'rect', 'polygon') for node in svg.iter()), f'{word}: external/active/unsupported image content')
         require(all(not attribute.rsplit('}', 1)[-1].lower().startswith('on') and attribute.rsplit('}', 1)[-1] not in ('href', 'src') for node in svg.iter() for attribute in node.attrib), f'{word}: active/external image attribute')
     for tool in ['mower', 'shovel']:
-        ET.parse(public / 'assets' / f'{tool}.svg')
+        sprite = (public / 'garden' / f'{tool}.webp').read_bytes()
+        require(sprite[:4] == b'RIFF' and sprite[8:12] == b'WEBP', f'{tool}: invalid WebP')
     read = next(item for item in manifest if item['word'] == 'read')
     require(read['pronunciationEvidence']['ipa'] == '/ɹid/' and 'present' in read['pronunciationEvidence']['note'].lower(), 'Missing read present-tense evidence')
     print(json.dumps({'words': 120, 'pictures': 120, 'audioFiles': 120, 'humanRecordings': sum(not item.get('synthetic', False) for item in manifest), 'synthesized': sum(bool(item.get('synthetic')) for item in manifest), 'audioBytes': total_bytes, 'verification': 'source, license, container, CRC/frame length, duration, SHA-256', 'knownOriginalContainerQuirks': 'lemon/pink/orange: original RIFF total-size field is 4 bytes short; full PCM data and exact source hashes retained', 'listeningAndRealDeviceOutput': 'not verified by this check'}, ensure_ascii=False, indent=2))

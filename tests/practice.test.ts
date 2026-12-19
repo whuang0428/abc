@@ -74,6 +74,7 @@ test('live guidance starts with the actual lawn and preserves the single reward 
   h.api.audio.finish(); await flush();
   h.document.click('answer', word); h.frames(10);
   assert.equal(state.shots, 1); assert.equal(state.ammo, 1);
+  assert.match(h.document.ids.get('question-panel')!.innerHTML, /齐射能量 \+1/);
   assert.ok(Math.abs(state.elapsed - t - 2) < 1e-6);
 });
 
@@ -96,7 +97,7 @@ for (const count of [3, 120]) {
       h.api.audio.finish(); await flush();
       h.document.click('answer', q.word.id); h.document.click('answer', q.word.id);
       assert.equal(h.api.state().progress.stats[q.word.id].attempts, 1);
-      assert.doesNotMatch(h.document.ids.get('question-panel')!.innerHTML, /弹药/);
+      assert.doesNotMatch(h.document.ids.get('question-panel')!.innerHTML, /弹药|能量|齐射/);
       h.document.click('practice-next'); assert.equal(h.api.state().question, q);
       answered.add(q.word.id);
       h.api.audio.finish(); await flush();
@@ -110,8 +111,8 @@ for (const count of [3, 120]) {
     assert.equal(restored.status, 'ok');
     assert.equal(studySummary(restored.progress).todayCorrect, answered.size);
     assert.equal(studySummary(restored.progress).todayWords, answered.size);
-    assert.equal(h.images.calls.flat().some(path => path.includes('/zombie.svg')), false);
-    assert.equal(new Set(h.images.calls.flat()).size, answered.size);
+    const pictures = WORDS.filter(word => answered.has(word.id)).map(word => './' + word.image);
+    assert.deepEqual(new Set(h.images.calls.flat()), new Set(pictures));
   });
 }
 

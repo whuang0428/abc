@@ -416,7 +416,7 @@ def main() -> None:
              ("真人录音的美式口音依据来源元数据；合成部分采用模型标注为美式的声线，并保留输入音素。逐词发音与真实设备播放仍需听审。"
               if has_synthesis else "真人录音的美式口音依据来源元数据；逐词发音与真实设备播放仍需听审。"),
              "音标用于辅助展示，不声称儿童已掌握音标。", "",
-             "## 原创图像", "", "游戏像素图像由本项目绘制，未复制植物大战僵尸原作素材。", ""]
+             "## 原创图像", "", "单词像素插图与图鉴成长标志由本项目绘制。V3.0 的森林、植物、僵尸、道具与主题装饰由 OpenAI 图像工具根据本项目原创概念图生成，按游戏尺寸打包为 WebP。", ""]
     (ROOT / "public" / "ASSET-LICENSES.md").write_text("\n".join(rows))
     print(f"Verified {sum(r['fileVerified'] for r in manifest)}/{len(manifest)} audio files ({sum(bool(r.get('synthetic')) for r in manifest)} synthesized), {sum(r['bytes'] or 0 for r in manifest)} total bytes.")
 

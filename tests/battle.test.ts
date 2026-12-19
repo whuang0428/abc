@@ -13,6 +13,15 @@ function fundedBattle(rows: 3 | 5 = 3): Battle {
   return battle;
 }
 
+function battleWithShooters(...cells: [number, number][]): Battle {
+  const battle = fundedBattle();
+  for (const [row, col] of cells) {
+    if (battle.state.plants.length) battle.update(7.5);
+    assert.ok(battle.plant('shooter', row, col));
+  }
+  return battle;
+}
+
 test('empty zero-resource start and first warning at 24 seconds, first enemy at 30', () => {
   const battle = new Battle(options);
   assert.equal(battle.state.phase, 'ready');
@@ -168,12 +177,45 @@ test('automatic firing waits for a forward same-road target and does not block n
   assert.equal(battle.state.zombies.find(enemy => enemy.id === 'other-row')!.hp, 3);
 });
 
-test('scarce ammunition rotates between ready shooters instead of starving later roads', () => {
-  const battle = fundedBattle();
-  for (let row = 0; row < 3; row++) {
-    if (row) battle.update(7.5);
-    battle.plant('shooter', row, 0);
+test('one answer powers three distinct shots on one road and cools down all three shooters', () => {
+  const battle = battleWithShooters([0, 0], [0, 1], [0, 2]);
+  const { state } = battle;
+  state.zombies = [zombie('full-health', 0)];
+  assert.ok(battle.grantAmmo('one'));
+  battle.update(0.05);
+  assert.deepEqual(state.firedRows, [0]);
+  assert.deepEqual(state.projectiles.map(pea => pea.x).sort((a, b) => a - b), [0.3, 1.3, 2.3]);
+  assert.deepEqual(state.plants.map(plant => plant.attackCooldown), [1.5, 1.5, 1.5]);
+  assert.equal(state.ammo, 0);
+  assert.equal(state.ammoSpent, 1);
+  battle.update(1.2);
+  assert.equal(state.zombies.length, 0);
+});
+
+test('distance to home outranks planting order, distance to shooter and a spent rescue', () => {
+  const battle = battleWithShooters([0, 4], [2, 0]);
+  battle.state.zombies = [zombie('far', 0, 4.45), zombie('undefended', 1, 0.5), zombie('near', 2, 2)];
+  battle.state.rescues[0] = false;
+  for (const id of ['first', 'second']) {
+    battle.grantAmmo(id);
+    battle.update(0.05);
+    assert.deepEqual(battle.state.firedRows, [2]);
+    battle.update(1.5);
   }
+  assert.deepEqual(battle.state.zombies.map(enemy => enemy.hp), [3, 3, 1]);
+});
+
+test('equal threats prioritize roads without a rescue before rotation', () => {
+  const battle = battleWithShooters([0, 0], [2, 0]);
+  battle.state.zombies = [zombie('safe', 0), zombie('unprotected', 2)];
+  battle.state.rescues[2] = false;
+  battle.grantAmmo('one');
+  battle.update(0.05);
+  assert.deepEqual(battle.state.firedRows, [2]);
+});
+
+test('equally distant threats with equal rescues rotate by road regardless of planting order', () => {
+  const battle = battleWithShooters([2, 0], [0, 0], [1, 0]);
   battle.state.zombies = [0, 1, 2].map(row => zombie(`target-${row}`, row, 5.4));
   const roads: number[] = [];
   for (let turn = 0; turn < 6; turn++) {
@@ -186,18 +228,55 @@ test('scarce ammunition rotates between ready shooters instead of starving later
   assert.equal(battle.state.ammoSpent, 6);
 });
 
-test('firing roads include simultaneous shots even after a close hit in the same frame', () => {
-  const battle = fundedBattle();
-  battle.plant('shooter', 0, 0);
-  battle.update(7.5);
-  battle.plant('shooter', 2, 0);
+test('a volley only includes shooters able to hit the chosen enemy, even on the same road', () => {
+  const battle = battleWithShooters([0, 0], [0, 1], [0, 3]);
+  battle.state.zombies = [zombie('passed-front-shooter', 0, 2), zombie('behind', 0)];
+  battle.grantAmmo('one');
+  battle.update(0.05);
+  assert.equal(battle.state.projectiles.length, 2);
+  assert.equal(battle.state.plants[2].attackCooldown, 0);
+  battle.update(0.5);
+  assert.deepEqual(battle.state.zombies.map(enemy => enemy.hp), [1, 3]);
+});
+
+test('the next road can fire while all shooters facing the closest threat are cooling down', () => {
+  const battle = battleWithShooters([0, 0], [0, 1], [1, 0]);
+  battle.state.zombies = [zombie('near', 0, 2), zombie('far', 1)];
+  battle.grantAmmo('first');
+  battle.update(0.5);
+  assert.equal(battle.state.zombies[0].hp, 1);
+  battle.grantAmmo('second');
+  battle.update(0.05);
+  assert.deepEqual(battle.state.firedRows, [1]);
+});
+
+test('an enemy already covered by incoming damage does not consume the next volley', () => {
+  const battle = battleWithShooters([0, 0], [0, 1], [2, 0]);
+  const { state } = battle;
+  state.zombies = [zombie('near', 0, 3, 2), zombie('behind', 0, 3.5), zombie('other-road', 2, 4)];
+  state.projectiles.push({ id: 'incoming', row: 0, x: 0.3 });
+  battle.grantAmmo('finish-near');
+  battle.update(0.05);
+  assert.deepEqual(state.firedRows, [0]);
+  assert.equal(state.projectiles.length, 2);
+  assert.deepEqual(state.plants.map(plant => plant.attackCooldown), [0, 1.5, 0]);
+  assert.deepEqual(battle.danger, { row: 0, covered: true }, 'The next enemy is guarded while the first is still intercepting shots');
+  battle.grantAmmo('help-other-road');
+  battle.update(0.05);
+  assert.deepEqual(state.firedRows, [2]);
+  battle.update(1);
+  assert.deepEqual(state.zombies.map(enemy => enemy.hp), [3, 2]);
+});
+
+test('firing roads include simultaneous volleys even after a close hit in the same frame', () => {
+  const battle = battleWithShooters([0, 0], [2, 0], [2, 1]);
   battle.state.zombies = [zombie('near', 0, 0.45), zombie('far', 2)];
   battle.state.ammo = 2;
   battle.update(0.1);
   assert.deepEqual(battle.state.firedRows, [0, 2]);
   assert.equal(battle.state.ammoSpent, 2);
   assert.equal(battle.state.zombies[0].hp, 2);
-  assert.deepEqual(battle.state.projectiles.map(pea => pea.row), [2]);
+  assert.deepEqual(battle.state.projectiles.map(pea => pea.row), [2, 2]);
   battle.update(0.1);
   assert.deepEqual(battle.state.firedRows, []);
 });
@@ -279,11 +358,7 @@ test('only the first replay per question freezes time, capped at two unpaused se
 });
 
 test('multiple shooters reserve in-flight damage instead of overshooting the first enemy', () => {
-  const battle = fundedBattle();
-  for (let col = 0; col < 3; col++) {
-    if (col) battle.update(7.5);
-    battle.plant('shooter', 0, col);
-  }
+  const battle = battleWithShooters([0, 0], [0, 1], [0, 2]);
   battle.state.zombies = [zombie('one-hit', 0, 5.4, 1)];
   battle.state.ammo = 12;
   battle.update(0.05);

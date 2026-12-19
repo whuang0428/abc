@@ -254,9 +254,13 @@ test('short sound effects disconnect both nodes after playback', async t => {
     assert.equal(oscillator.disconnected, true);
     assert.equal(oscillator.connectedGain?.disconnected, true);
   }
+  bus.effect('volley');
+  assert.equal(context.oscillators.length, 3);
+  context.oscillators[2].finish();
   bus.sfx = false;
   bus.effect('correct');
-  assert.equal(context.oscillators.length, 2);
+  bus.effect('volley');
+  assert.equal(context.oscillators.length, 3);
 });
 
 test('system audio interruption rejects the active word and a user retry can complete', async t => {

@@ -61,9 +61,11 @@ export interface BattleState {
   elapsed: number;
   /** Accepted answer rewards, independently of actual projectiles fired. */
   shots: number;
+  /** One energy per volley, regardless of the number of shooters. */
   ammoSpent: number;
   /** Roads that fired during the most recent world advance, even if the shot already landed. */
   firedRows: number[];
+  shooterActions: { id: string; action: 'firing' | 'aiming' }[];
   slow: boolean;
 }
 
@@ -85,6 +87,8 @@ const SUN_LIFETIME = 20;
 const BITE_INTERVAL = 2;
 const ATTACK_INTERVAL = 1.5;
 const EPSILON = 1e-8;
+const MUZZLE = 0.3;
+const HIT_RADIUS = 0.25;
 
 function seededRandom(seed: number): () => number {
   let value = seed >>> 0;
@@ -122,7 +126,7 @@ export class Battle {
   private serial = 0;
   private nextSkySunAt = 1;
   private hasPlantedShooter = false;
-  private shooterTurn = 0;
+  private nextRow = 0;
   private readonly randomSun: () => number;
   private readonly answeredQuestions = new Set<string>();
   // A null replay budget means the first voluntary replay is still available.
@@ -146,7 +150,7 @@ export class Battle {
       spawnSchedule: spawnSchedule(options, seededRandom(seed)),
       rescues: Array<boolean>(options.rows).fill(true),
       rescueActivations: Array<number>(options.rows).fill(0),
-      nextWarning: null, elapsed: 0, shots: 0, ammoSpent: 0, firedRows: [], slow: options.slow ?? false,
+      nextWarning: null, elapsed: 0, shots: 0, ammoSpent: 0, firedRows: [], shooterActions: [], slow: options.slow ?? false,
     };
   }
 
@@ -247,6 +251,7 @@ export class Battle {
     }
     if (remaining <= EPSILON) return;
     this.state.firedRows.length = 0;
+    this.state.shooterActions.length = 0;
     while (remaining > EPSILON && this.state.phase === 'playing') {
       const step = Math.min(remaining, 0.05);
       this.advance(step);
@@ -297,38 +302,62 @@ export class Battle {
     this.state.suns.push({ id: this.nextId('sun'), x, row, age: 0, value: 25, fallDuration: source === 'sky' ? 3 : 0, source });
   }
 
+  private threats(): Zombie[] {
+    const { zombies, rescues, rows } = this.state;
+    const turn = (row: number) => (row + rows - this.nextRow) % rows;
+    return [...zombies].sort((a, b) => a.x - b.x
+      || Number(rescues[a.row]) - Number(rescues[b.row])
+      || turn(a.row) - turn(b.row));
+  }
+
+  private hitsNeeded(target: Zombie): number {
+    let hits = target.hp;
+    for (const pea of this.state.projectiles) {
+      if (pea.row === target.row && this.nearestTarget(pea.row, pea.x) === target) hits--;
+    }
+    return hits;
+  }
+
+  /** Show an uncovered road even when the next volley must go elsewhere. */
+  get danger() {
+    const target = this.threats().find(zombie => this.hitsNeeded(zombie) > 0);
+    if (!target) return null;
+    const covered = this.state.plants.some(p => p.kind === 'shooter' && p.row === target.row
+      && p.col + MUZZLE <= target.x + HIT_RADIUS);
+    return { row: target.row, covered };
+  }
+
   private fireReadyShooters(): void {
     const { state } = this;
-    const shooters = state.plants.filter(plant => plant.kind === 'shooter');
-    if (!shooters.length || !state.ammo) return;
-    const start = this.shooterTurn % shooters.length;
-    for (let offset = 0; offset < shooters.length && state.ammo > 0; offset++) {
-      const index = (start + offset) % shooters.length;
-      const plant = shooters[index];
-      if (plant.attackCooldown > EPSILON) continue;
-      const muzzle = plant.col + 0.3;
-      const target = this.nearestTarget(plant.row, muzzle);
-      if (!target) continue;
-      let reserved = 0;
-      for (const pea of state.projectiles) {
-        if (pea.row === plant.row && this.nearestTarget(pea.row, pea.x)?.id === target.id) reserved++;
+    if (!state.ammo || !state.zombies.length) return;
+    // Each muzzle can only reach its first enemy. Start with the shortest flight
+    // when fewer hits are needed than there are ready shooters.
+    const shooters = state.plants.filter(p => p.kind === 'shooter' && p.attackCooldown <= EPSILON)
+      .sort((a, b) => b.col - a.col);
+    for (const target of this.threats()) {
+      let hits = this.hitsNeeded(target);
+      if (hits <= 0) continue;
+      const volley = shooters.filter(p => p.row === target.row && this.nearestTarget(p.row, p.col + MUZZLE) === target);
+      if (!volley.length) continue;
+      for (const plant of volley) {
+        state.shooterActions.push({ id: plant.id, action: hits > 0 ? 'firing' : 'aiming' });
+        if (hits <= 0) continue;
+        hits--;
+        state.projectiles.push({ id: this.nextId('pea'), row: plant.row, x: plant.col + MUZZLE });
+        plant.attackCooldown = ATTACK_INTERVAL;
       }
-      // The first enemy must intercept every new pea; wait for reserved damage
-      // rather than wasting ammunition aimed through it at an enemy behind it.
-      if (reserved >= target.hp) continue;
-      state.projectiles.push({ id: this.nextId('pea'), row: plant.row, x: muzzle });
       state.ammo--;
       state.ammoSpent++;
-      state.firedRows.push(plant.row);
-      plant.attackCooldown = ATTACK_INTERVAL;
-      this.shooterTurn = (index + 1) % shooters.length;
+      state.firedRows.push(target.row);
+      this.nextRow = (target.row + 1) % state.rows;
+      if (!state.ammo) break;
     }
   }
 
   private nearestTarget(row: number, x: number): Zombie | undefined {
     let target: Zombie | undefined;
     for (const zombie of this.state.zombies) {
-      if (zombie.hp > 0 && zombie.row === row && zombie.x >= x - 0.25
+      if (zombie.hp > 0 && zombie.row === row && zombie.x >= x - HIT_RADIUS
         && (!target || zombie.x < target.x)) target = zombie;
     }
     return target;
@@ -341,7 +370,7 @@ export class Battle {
     for (const pea of state.projectiles) {
       const endX = pea.x + PROJECTILE_SPEED * dt;
       const target = this.nearestTarget(pea.row, pea.x);
-      if (target && target.x <= endX + 0.25) {
+      if (target && target.x <= endX + HIT_RADIUS) {
         target.hp--;
         killed ||= target.hp === 0;
       } else if (endX < PROJECTILE_EXIT_X) {

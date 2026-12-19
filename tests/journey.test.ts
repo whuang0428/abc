@@ -115,6 +115,32 @@ test('seeded one-round-reward simulation reproduces wins and losses across all s
   }
 });
 
+test('optional multi-shooter gardening covers all roads before adding second and third shooters', () => {
+  const options = { ...PRESSURE_LEVELS[0], seed: 1, accuracy: 1, responseSeconds: 6, wallUnlocked: false };
+  function observe(formation?: 'single' | 'multi') {
+    let peak = 0;
+    const result = simulatePlay({
+      ...options, formation,
+      onStep: ({ state }) => {
+        const counts = Array<number>(state.rows).fill(0);
+        for (const plant of state.plants) if (plant.kind === 'shooter') counts[plant.row]++;
+        if (Math.max(...counts) > peak) {
+          assert.ok(counts.every(count => count >= peak), 'Each road has the previous tier before the first upgrade');
+          peak = Math.max(...counts);
+        }
+      },
+    });
+    return { peak, result };
+  }
+  const baseline = observe();
+  assert.equal(baseline.peak, 1);
+  assert.deepEqual(observe('single'), baseline);
+  assert.equal(observe('multi').peak, 3);
+  const passive = simulatePlay({ ...options, formation: 'multi', responseSeconds: Infinity });
+  assert.equal(passive.answers, 0);
+  assert.equal(passive.ammoSpent, 0);
+});
+
 test('simulation cannot answer before playback or use listening and explanations to skip the eight-second gap', () => {
   const submissions: number[] = [];
   const result = simulatePlay({

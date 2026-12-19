@@ -136,10 +136,11 @@ export class AudioBus {
     });
   }
 
-  effect(kind: 'correct' | 'wrong' | 'plant' | 'win'): void {
+  effect(kind: 'correct' | 'wrong' | 'plant' | 'win' | 'volley'): void {
     if (!this.context || !this.sfx || this.context.state !== 'running') return;
     const context = this.context;
-    const notes = kind === 'win' ? [523, 659, 784, 1047] : kind === 'correct' ? [659, 880] : kind === 'plant' ? [330, 440] : [220];
+    const notes = kind === 'win' ? [523, 659, 784, 1047] : kind === 'correct' ? [659, 880]
+      : kind === 'plant' ? [330, 440] : kind === 'volley' ? [392] : [220];
     notes.forEach((frequency, i) => {
       const oscillator = context.createOscillator(); const gain = context.createGain();
       const start = context.currentTime + i * 0.09;

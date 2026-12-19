@@ -14,6 +14,68 @@
 }
 #battle-event { font-weight: 700; }
 
+/* The stripe follows the closest live threat. Dashed cells mark the next arrival. */
+#danger {
+  color: #8a3009;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: normal;
+  white-space: nowrap;
+  margin-left: auto;
+}
+#danger:not(:empty)::before {
+  content: '!';
+  display: inline-block;
+  background: #a3380d;
+  color: #fffbe2;
+  text-align: center;
+  width: 16px;
+  line-height: 16px;
+  margin-right: 5px;
+}
+#danger-lane {
+  pointer-events: none;
+  position: absolute;
+  top: 100%;
+  width: 100%;
+  height: calc(100% / var(--rows));
+  border: 3px solid #bb4a11;
+  box-shadow: inset 0 0 0 2px #ffda78;
+  background: linear-gradient(90deg, #ff9b3459, #ffc05b26 55%, #ff9b344d);
+}
+.entity.plant.firing > img {
+  transform-origin: 50% 85%;
+  animation: fire .3s steps(4);
+}
+.entity.plant.aiming:not(.firing) > img { animation: aim .3s steps(4); }
+@keyframes aim {
+  40% { transform: translateX(3px) translateY(-3px); filter: brightness(1.2); }
+}
+.entity.plant.firing::after {
+  content: '';
+  position: absolute;
+  left: 89%;
+  top: 33%;
+  width: 7px;
+  height: 7px;
+  background: #fffcd4;
+  box-shadow: 6px 0 #fffcd4, 0 -6px #ffe069, 0 6px #ffe069, 12px -9px #fffcd4, 12px 9px #fffcd4;
+  animation: muzzle-flash .22s steps(4) forwards;
+}
+@keyframes muzzle-flash {
+  to { transform: translateX(12px) scale(.6); opacity: 0; }
+}
+.battle-board.frozen .entity.plant > img, .frozen .entity.plant.firing::after { animation-play-state: paused; }
+.entity.pea::before {
+  content: '';
+  position: absolute;
+  top: 3px;
+  right: 100%;
+  width: 14px;
+  height: 4px;
+  background: linear-gradient(90deg, transparent, #fbffad);
+}
+
 .sun-counter.gather-all {
   min-height: 48px;
   padding: 3px 7px;
@@ -69,7 +131,7 @@
   width: 28px;
 }
 .plant-slot.can-remove { outline: 3px dashed #803708; outline-offset: -5px; cursor: pointer; }
-.plant-slot.warned { border-block-color: #994714; }
+.plant-slot.warned { border-block: 2px dashed #994714; }
 .plant-slot:focus-visible { outline-offset: -4px; outline-color: #283c24; }
 .rescue.used { filter: none; opacity: 1; }
 .rescue.used img { filter: grayscale(1); opacity: .5; }
@@ -95,4 +157,5 @@
 @media (max-width: 800px) {
   .board-bottom > span + span, .play-logo small, .gather-all img { display: none; }
   .board-caption { gap: 6px; }
+  .board-caption #danger:not(:empty) { display: block; }
 }

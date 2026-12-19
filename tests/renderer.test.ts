@@ -146,8 +146,9 @@ test('instant hits and rescues identify both lanes without replacing the next ar
   assert.equal(state.projectiles.length, 0);
   assert.equal(state.ammoSpent, 1);
   const event = h.document.ids.get('battle-event')!.textContent;
-  assert.match(event, /第 1 路开火/);
-  assert.match(event, /本局 1 发/);
+  assert.match(event, /第 1 路齐射 1 颗/);
+  assert.match(event, /本局 1 次/);
+  assert.equal(h.document.querySelectorAll('.firing').length, 1);
   assert.match(event, /第 2 路已用救援/);
   assert.match(h.document.ids.get('enemy-warning')!.textContent, /3 秒后来客/);
   assert.equal(h.document.ids.get('wave-label')!.textContent, `已清除 1 / ${state.totalZombies}`);
@@ -182,6 +183,79 @@ test('one update can report two firing lanes without rewriting the planting grid
   }
   h.api.drawBattle(); h.document.resetCounts();
   battle.update(.05); h.api.drawBattle();
-  assert.match(h.document.ids.get('battle-event')!.textContent, /第 1、3 路开火（本局 2 发）/);
+  assert.match(h.document.ids.get('battle-event')!.textContent, /第 1、3 路齐射 2 颗（本局 2 次）/);
   assert.equal(h.document.counts.byWrite.setAttribute ?? 0, 0);
+});
+
+test('one energy animates just the eligible shooters, including support for a finishing shot', async () => {
+  const h = createHarness(); await h.prepareBattle(); h.api.begin();
+  const battle = h.api.state().battle!, state = battle.state;
+  state.sun = 450;
+  for (const col of [0, 1, 2, 4]) {
+    if (col) battle.update(7.5);
+    assert.ok(battle.plant('shooter', 0, col));
+  }
+  assert.ok(battle.plant('sunflower', 0, 3));
+  state.spawned = 1;
+  state.zombies.push({ id: 'close', row: 0, x: 2.7, hp: 2, biteElapsed: 0, targetId: null });
+  battle.grantAmmo('one');
+  battle.update(.05); h.api.drawBattle();
+  const plants = h.document.querySelectorAll('.plant');
+  assert.deepEqual(h.document.querySelectorAll('.firing'), [plants[1], plants[2]]);
+  assert.deepEqual(h.document.querySelectorAll('.aiming'), [plants[0]]);
+  assert.equal(h.document.querySelectorAll('.pea').length, 2);
+  assert.equal(h.document.ids.get('ammo-count')!.textContent, '0 / 12');
+  assert.match(h.document.ids.get('battle-event')!.textContent, /第 1 路齐射 2 颗（本局 1 次）/);
+  h.document.resetCounts(); h.api.drawBattle();
+  assert.equal(h.document.counts.writes, 0);
+  h.frames(4);
+  assert.equal(h.document.querySelectorAll('.firing').length, 0);
+  assert.equal(h.document.querySelectorAll('.aiming').length, 0);
+});
+
+test('a new arrival on the dangerous road keeps both markers until its countdown ends', async () => {
+  const { api, document, prepareBattle } = createHarness();
+  await prepareBattle(); api.begin();
+  const { state } = api.state().battle!;
+  state.zombies.push({ id: 'near', row: 1, x: 2, hp: 3, targetId: null, biteElapsed: 0 });
+  state.nextWarning = { row: 1, secondsUntil: 2.5 };
+  api.drawBattle();
+  assert.equal(document.ids.get('danger')!.textContent, '第 2 路缺射手');
+  assert.equal(document.ids.get('enemy-warning')!.textContent, '第 2 路 · 3 秒后来客');
+  assert.deepEqual(document.querySelectorAll('.warned').map(slot => slot.dataset.id), ['1,0', '1,1', '1,2', '1,3', '1,4']);
+  state.nextWarning = null;
+  api.drawBattle();
+  assert.equal(document.querySelectorAll('.warned').length, 0);
+  assert.equal(document.ids.get('enemy-warning')!.textContent, '');
+  assert.equal(document.ids.get('danger')!.textContent, '第 2 路缺射手');
+});
+
+test('danger tracks unguarded roads, ignores lethal incoming damage and coexists with arrival warnings', async () => {
+  const h = createHarness(); await h.prepareBattle(); h.api.begin();
+  const battle = h.api.state().battle!, state = battle.state;
+  const label = h.document.ids.get('danger')!, lane = h.document.ids.get('danger-lane')!;
+  state.sun = 200;
+  battle.plant('shooter', 0, 0);
+  battle.update(7.5);
+  state.spawned = 2;
+  state.elapsed = state.spawnSchedule[2].at - 3;
+  state.zombies.push(
+    { id: 'far', row: 0, x: 4, hp: 3, targetId: null, biteElapsed: 0 },
+    { id: 'near', row: 2, x: 2, hp: 1, targetId: null, biteElapsed: 0 },
+  );
+  battle.grantAmmo('guarded');
+  battle.update(.05); h.api.drawBattle();
+  assert.deepEqual(state.firedRows, [0]);
+  assert.equal(label.textContent, '第 3 路缺射手');
+  assert.equal(lane.style.top, `${2 / 3 * 100}%`);
+  assert.match(h.document.ids.get('enemy-warning')!.textContent, /3 秒后来客/);
+  battle.plant('shooter', 2, 0); h.api.drawBattle();
+  assert.equal(label.textContent, '第 3 路危险');
+  battle.grantAmmo('defend');
+  battle.update(.05); h.api.drawBattle();
+  assert.equal(label.textContent, '第 1 路危险');
+  assert.equal(lane.style.top, '0%');
+  state.zombies = []; h.api.drawBattle();
+  assert.equal(label.textContent, '');
+  assert.equal(lane.style.top, '100%');
 });

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { WORDS } from '../src/content.ts';
+import { BATTLE_ART, gardenFile } from '../src/assets.ts';
+import { THEMES, WORDS } from '../src/content.ts';
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -32,19 +33,26 @@ function localAsset(reference, from) {
   assert.ok(!/^(?:https?:|\/)/.test(reference), `Asset must be locally hosted and relative: ${reference}`);
   const target = resolve(dirname(resolve(root, from)), reference.split(/[?#]/)[0]);
   assert.ok(target.startsWith(root + '/') && existsSync(target), `Missing release asset: ${reference}`);
+  return target;
 }
 for (const match of html.matchAll(/(?:src|href)="([^"]+)"/g)) localAsset(match[1], 'index.html');
+const cssAssets = new Set();
 for (const path of cssFiles) {
   const css = readFileSync(resolve(root, path), 'utf8');
   for (const match of css.matchAll(/url\(["']?([^\s)'"\n]+)["']?\)/g)) {
-    if (!match[1].startsWith('data:')) localAsset(match[1], path);
+    if (!match[1].startsWith('data:')) cssAssets.add(localAsset(match[1], path));
   }
+}
+for (const name of ['garden', ...Object.keys(THEMES)]) {
+  assert.ok(cssAssets.has(resolve(root, gardenFile(name))), `Missing garden CSS reference: ${name}`);
 }
 // The whole 120-word release stays bounded; a battle only preloads <=8 targets.
 const largestWordAssets = WORDS.map(word => size(word.image) + size(word.audio)).sort((a, b) => b - a).slice(0, 8);
-const battleSprites = ['shooter', 'sunflower', 'wall', 'zombie', 'sun', 'mower', 'shovel'];
+// The optional ornament still contributes to worst-case traffic on a cold load.
+const battleArt = BATTLE_ART.reduce((total, name) => total + size(gardenFile(name)), 0);
+const largestTheme = Math.max(...Object.keys(THEMES).map(theme => size(gardenFile(theme))));
 const maxBattleTransfer = largestWordAssets.reduce((sum, bytes) => sum + bytes, 0) + size(font)
-  + battleSprites.reduce((sum, name) => sum + size(`assets/${name}.svg`), 0)
+  + battleArt + largestTheme
   + [...jsFiles, ...cssFiles].reduce((sum, path) => sum + size(path), 0);
 assert.ok(maxBattleTransfer < 750_000, `Eight-word battle asset budget exceeded 750 KB: ${maxBattleTransfer}`);
-console.log(JSON.stringify({ maxBattleTransferBytes: maxBattleTransfer, files: files.length, totalBytes: total, fontBytes: size(font), javascriptGzipBytes: jsFiles.reduce((sum, path) => sum + gzipSync(readFileSync(resolve(root, path))).length, 0) }, null, 2));
+console.log(JSON.stringify({ maxBattleTransferBytes: maxBattleTransfer, battleArt, largestTheme, files: files.length, totalBytes: total, fontBytes: size(font), javascriptGzipBytes: jsFiles.reduce((sum, path) => sum + gzipSync(readFileSync(resolve(root, path))).length, 0) }, null, 2));

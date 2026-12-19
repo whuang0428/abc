@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createHarness, flush } from './helpers/game-harness.ts';
 import { STORAGE_KEY, freshProgress, recordFirstChoice } from '../src/progress.ts';
 import { WORDS, LEVELS } from '../src/content.ts';
+import { BATTLE_ART, gardenFile } from '../src/assets.ts';
 
 test('backgrounding an unfinished lesson does not unlock Next until a complete replay', async () => {
   const { api, document } = createHarness();
@@ -210,6 +211,23 @@ test('a missing lesson picture blocks Next and a successful retry restores the l
   h.api.audio.finish(); await flush();
   assert.equal(h.document.ids.get('learn-next')!.disabled, false);
   assert.equal(h.api.state().learnReady, true);
+});
+
+test('a late load error from another garden cannot replace a new lesson', async () => {
+  const initial = freshProgress();
+  initial.completed = [1, 2];
+  const h = createHarness(undefined, initial);
+  let rejectOld!: (error: Error) => void;
+  h.images.gate = new Promise((_resolve, reject) => { rejectOld = reject; });
+  await h.api.openLevel(1);
+  h.api.home();
+  h.images.gate = null;
+  await h.api.openLevel(3);
+  h.api.audio.finish(); await flush();
+  rejectOld(new Error('Old image failed')); await flush();
+  assert.match(h.document.app.innerHTML, /data-garden="fruit"/);
+  assert.equal(h.document.ids.get('learn-next')!.disabled, false);
+  assert.doesNotMatch(h.document.ids.get('learn-status')!.textContent, /失败/);
 });
 
 test('battle pictures must finish loading before Begin, including recovery after a failure', async () => {
@@ -459,8 +477,9 @@ test('later lessons preload only five current and at most three old words and re
   assert.equal(h.api.audio.prepared.length, 1);
   assert.equal(h.api.audio.prepared[0].length, 8);
   assert.ok(LEVELS[23].wordIds.every(id => h.api.audio.prepared[0].includes(id)));
-  const battleImages = h.images.calls.at(-1)!;
-  assert.equal(battleImages.filter(path => path.includes('/words/')).length, 8);
+  const expected = WORDS.filter(word => h.api.audio.prepared[0].includes(word.id)).map(word => './' + word.image);
+  expected.push(...BATTLE_ART.map(name => './' + gardenFile(name)));
+  assert.deepEqual(new Set(h.images.calls.flat()), new Set(expected), 'Only prepared words and shared art block play');
 });
 
 test('review victory never grants a new course level or plant reward', async () => {
@@ -468,8 +487,10 @@ test('review victory never grants a new course level or plant reward', async () 
   recordFirstChoice(initial, 'cat', false);
   const h = createHarness(undefined, initial);
   await h.api.openLevel(1, true); h.api.begin();
+  assert.match(h.document.app.innerHTML, /data-garden="base"/);
   h.api.state().battle!.state.phase = 'won'; h.frames(1);
   assert.equal(h.api.state().view, 'result');
+  assert.match(h.document.app.innerHTML, /data-garden="base"/);
   assert.deepEqual(h.api.state().progress.completed, []);
   assert.doesNotMatch(h.document.app.innerHTML, /新的植物伙伴/);
 });

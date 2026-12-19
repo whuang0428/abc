@@ -8,7 +8,7 @@ import type { PlantKind } from '../src/battle.ts';
 
 // Full page-controller integration through its click listener. The DOM/audio
 // ports remain controlled stubs: this is not a real tablet or listening test.
-for (const levelId of [1, 2]) {
+for (const levelId of [1, 2, 3]) {
   test(`page journey: learn, collect sun, plant, answer once, survive and reload level ${levelId}`, async t => {
     const level = LEVELS[levelId - 1];
     const initial = freshProgress();
@@ -17,15 +17,18 @@ for (const levelId of [1, 2]) {
     initial.seen = LEVELS.slice(0, levelId - 1).flatMap(item => item.wordIds);
     initial.sfx = false;
     const h = createHarness(undefined, initial, 2026 + levelId);
+    const scenery = `data-garden="${level.theme}"`;
     h.document.click('level', String(levelId)); await flush();
     assert.equal(h.api.state().view, 'learn');
     for (let index = 0; index < 5; index++) {
+      assert.ok(h.document.app.innerHTML.includes(scenery));
       assert.equal(h.api.state().learnIndex, index);
       assert.equal(h.document.ids.get('learn-next')!.disabled, true);
       h.api.audio.finish(); await flush();
       h.document.click('learn-next'); await flush();
     }
     assert.equal(h.api.state().view, 'battle');
+    assert.ok(h.document.app.innerHTML.includes(scenery));
     const battle = h.api.state().battle!;
     const state = battle.state;
     assert.equal(state.rows, level.rows);
@@ -86,6 +89,7 @@ for (const levelId of [1, 2]) {
         garden();
         if (h.api.state().questionReady) {
           const q = h.api.state().question!;
+          assert.ok(h.document.app.innerHTML.includes(scenery), 'Review words keep the current lesson scenery');
           const chooseCorrect = answers !== 0;
           const choice = chooseCorrect ? q.word.id : q.options.find(word => word.id !== q.word.id)!.id;
           const beforeAmmo = state.ammo;
@@ -109,6 +113,7 @@ for (const levelId of [1, 2]) {
     }
 
     assert.equal(h.api.state().view, 'result', 'Journey must terminate through main.ts finish()');
+    assert.ok(h.document.app.innerHTML.includes(scenery));
     assert.equal(state.phase, 'won');
     assert.equal(state.spawned, level.totalZombies); assert.equal(state.zombies.length, 0);
     assert.equal(mistakes, 1); assert.equal(continuedMistakes, 1);
@@ -133,6 +138,7 @@ for (const levelId of [1, 2]) {
     assert.equal(reloaded.api.audio.sfx, false);
     reloaded.document.click('level', String(levelId + 1)); await flush();
     assert.equal(reloaded.api.state().view, 'learn', 'The next garden is unlocked after reloading');
+    assert.ok(reloaded.document.app.innerHTML.includes(`data-garden="${LEVELS[levelId].theme}"`));
     t.diagnostic(JSON.stringify({ level: levelId, activeSeconds: Math.round(state.elapsed * 10) / 10,
       answers, correct, mistakes, pickedSuns, ammoSpent: state.ammoSpent,
       rescuesUsed: state.rescues.filter(available => !available).length }));

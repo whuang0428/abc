@@ -1,5 +1,5 @@
 import { PLANT_RULES } from './battle.ts';
-import type { BattleState, PlantKind } from './battle.ts';
+import type { Battle, BattleState, PlantKind } from './battle.ts';
 
 interface Sprite {
   element: HTMLElement;
@@ -41,6 +41,8 @@ export class BattleRenderer {
   private wave: HTMLElement;
   private fill: HTMLElement;
   private warning: HTMLElement;
+  private danger: HTMLElement;
+  private lane: HTMLElement;
   private shovel: HTMLElement;
   private rescues: HTMLElement[];
   private cards: Array<{ element: HTMLButtonElement; cooldown: HTMLElement | null }>;
@@ -56,6 +58,7 @@ export class BattleRenderer {
     this.gather = document.querySelector<HTMLButtonElement>('.gather-all')!;
     this.gatherHint = node('gather-hint'); this.event = node('battle-event');
     this.warning = node('enemy-warning'); this.shovel = document.querySelector('.shovel-card')!;
+    this.danger = node('danger'); this.lane = node('danger-lane');
     this.rescues = [...document.querySelectorAll<HTMLElement>('.rescue')];
     this.cards = [...document.querySelectorAll<HTMLButtonElement>('.plant-card')].map(element => ({ element, cooldown: element.querySelector('.card-cooldown') }));
     this.slots = [...document.querySelectorAll<HTMLElement>('.plant-slot')].map(element => {
@@ -74,7 +77,7 @@ export class BattleRenderer {
     this.timers.clear(); this.sprites.clear(); this.suns.clear();
   }
 
-  draw(state: BattleState, selected: PlantKind | 'shovel' | null, suspended = false): void {
+  draw(state: BattleState, selected: PlantKind | 'shovel' | null, suspended = false, danger: Battle['danger'] = null): void {
     const alive = new Set<string>();
     let plantsChanged = false;
     const put = (id: string, kind: string, row: number, x: number, hp?: number, maxHp?: number, biting = false) => {
@@ -128,10 +131,11 @@ export class BattleRenderer {
 
     const cooldowns = Object.values(state.cardCooldowns).map(Math.ceil).join(',');
     const warning = state.nextWarning ? `第 ${state.nextWarning.row + 1} 路 · ${Math.ceil(state.nextWarning.secondsUntil)} 秒后来客` : '';
+    const alert = danger ? `第 ${danger.row + 1} 路${danger.covered ? '危险' : '缺射手'}` : '';
     const cleared = state.spawned - state.zombies.length;
     const rescueKey = state.rescues.join(',');
     const cardKey = `${state.sun}|${selected}|${cooldowns}`;
-    const key = `${cardKey}|${state.suns.length}|${state.ammo}|${state.ammoSpent}|${cleared}|${state.phase}|${suspended}|${warning}|${rescueKey}`;
+    const key = `${cardKey}|${state.suns.length}|${state.ammo}|${state.ammoSpent}|${cleared}|${state.phase}|${suspended}|${warning}|${alert}|${rescueKey}`;
     if (key === this.uiKey && !plantsChanged) return;
     this.uiKey = key;
     const active = !suspended && state.phase === 'playing';
@@ -146,11 +150,22 @@ export class BattleRenderer {
     const width = `${cleared / state.totalZombies * 100}%`;
     if (this.fill.style.width !== width) this.fill.style.width = width;
     setText(this.warning, warning);
+    if (this.danger.textContent !== alert) {
+      this.danger.textContent = alert;
+      this.lane.style.top = danger ? `${danger.row / state.rows * 100}%` : '100%';
+    }
     this.board.classList.toggle('frozen', !active);
 
     if (this.spent !== state.ammoSpent || this.rescueKey !== rescueKey) {
       if (this.spent !== state.ammoSpent && state.firedRows.length) {
-        this.lastShot = `上次${lanes(state.firedRows)}开火（本局 ${state.ammoSpent} 发）`;
+        const peas = state.shooterActions.filter(shot => shot.action === 'firing').length;
+        this.lastShot = `${lanes(state.firedRows)}齐射 ${peas} 颗（本局 ${state.ammoSpent} 次）`;
+        for (const { id, action } of state.shooterActions) {
+          const element = this.sprites.get(id)?.element;
+          if (!element) continue;
+          element.classList.add(action);
+          this.later(() => element.classList.remove(action), 300);
+        }
       }
       this.spent = state.ammoSpent;
       const used = state.rescues.flatMap((available, row) => available ? [] : [row]);
