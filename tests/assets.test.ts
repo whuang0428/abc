@@ -15,6 +15,18 @@ test('shared art, victory trophy and twelve optional ornaments are separate WebP
   }
 });
 
+test('the preloaded pose strips fit the complete walking, biting and firing cycles', () => {
+  for (const [name, frames] of [['zombie-poses', 8 + 6], ['shooter-poses', 4]] as const) {
+    assert.ok(BATTLE_ART.includes(name));
+    const bytes = readFileSync(new URL('../public/' + gardenFile(name), import.meta.url));
+    // Extended WebP stores the canvas dimensions minus one as 24-bit integers.
+    assert.equal(bytes.toString('ascii', 12, 16), 'VP8X');
+    assert.ok(bytes[20] & 0x10, 'transparent poses');
+    assert.equal(bytes.readUIntLE(24, 3) + 1, frames * 224);
+    assert.equal(bytes.readUIntLE(27, 3) + 1, 192);
+  }
+});
+
 class FakeImage {
   onload: (() => void) | null = null;
   onerror: (() => void) | null = null;

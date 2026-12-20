@@ -18,6 +18,8 @@ export interface Zombie {
   hp: number;
   biteElapsed: number;
   targetId: string | null;
+  /** A lethal bite can clear the target before the next draw. */
+  lastBite?: { at: number; targetId: string };
 }
 
 export interface Projectile { id: string; row: number; x: number }
@@ -404,6 +406,7 @@ export class Battle {
         zombie.biteElapsed += dt;
         if (zombie.biteElapsed + EPSILON >= BITE_INTERVAL) {
           blocker.hp--;
+          zombie.lastBite = { at: state.elapsed, targetId: blocker.id };
           destroyed ||= blocker.hp === 0;
           zombie.biteElapsed = Math.max(0, zombie.biteElapsed - BITE_INTERVAL);
         }

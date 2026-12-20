@@ -163,12 +163,14 @@
 .rescue { opacity: 1; }
 .rescue img { filter: drop-shadow(0 2px 1px #30220c88); }
 
-/* Action poses follow the existing per-shooter events and world coordinates. */
+/* Coordinate the mouth, contact point and pea across both board sizes. */
+.battle-entities { container-type: size; }
+.entity { --actor: min(95cqh / var(--rows), clamp(56px, 9.4vw, 128px)); }
 .entity.plant, .entity.zombie {
   transform: translate(-50%,-56%);
-  height: calc(90% / var(--rows));
-  width: clamp(55px,8.6vw,117px);
-  max-height: 126px;
+  width: var(--actor);
+  height: var(--actor);
+  max-height: none;
 }
 .entity:is(.zombie,.plant)::before {
   content: '';
@@ -185,10 +187,32 @@
   transform-origin: 50% 93%;
 }
 .entity.plant > img { animation: breathe 3s ease-in-out infinite; }
-.entity.zombie > img { animation: shuffle .7s ease-in-out infinite; }
-.entity.zombie.biting > img { animation: bite .55s ease-in-out infinite; }
-.entity.plant.aiming:not(.firing) > img { animation: aim .3s ease-out; }
-.entity.plant.firing > img { animation: fire .3s ease-out; }
+/* 224 × 192 cells include transparent margins for the scarf and recoil. */
+.entity > .pose {
+  display: block;
+  position: relative;
+  height: 100%;
+  aspect-ratio: 7 / 6;
+  left: calc(-100% / 12);
+  background-repeat: no-repeat;
+  background-position-x: inherit;
+}
+.entity.zombie > .pose {
+  background-image: url('/garden/zombie-poses.webp');
+  background-size: 1400% 100%;
+}
+.entity.plant > .pose {
+  background-image: url('/garden/shooter-poses.webp');
+  background-size: 400% 100%;
+}
+/* On wide boards, the model's 0.45-cell bite and 0.30-cell muzzle offsets
+   exceed the drawings' reach. Keep each offset constant through the motion. */
+.entity.zombie { translate: min(0px, 65% - 7.5cqw) 0; }
+.entity.pea {
+  translate: calc(var(--actor) * .47 - 5cqw) 0;
+  transform: translate(-50%,calc(-50% - var(--actor) * .155));
+}
+.entity.plant.aiming > .pose { transform: rotate(-3deg); transform-origin: 50% 94%; }
 .entity.plant.firing::after {
   width: 20%;
   height: 22%;
@@ -196,16 +220,21 @@
   top: 30%;
   background: radial-gradient(closest-side,#fff,#fffb9d 52%,#ffe33d00);
   box-shadow: none;
-  animation: burst .24s ease-out forwards;
+  animation: burst .1s ease-out forwards;
 }
-.entity.hit > img { filter: brightness(1.5) sepia(.4); }
+.entity.hit > :is(img,.pose) { filter: brightness(1.5) sepia(.4); }
 .entity.departed { animation: depart .3s ease-in forwards; }
 .health-bar { position: relative; background: #321f11b8; border-radius: 4px; overflow: hidden; margin: 0 auto; box-shadow: 0 0 0 1px #143010ad; }
 .health-bar i { background: #caff57; }
 .zombie .health-bar i { background: #ff8347; }
+@media (prefers-reduced-motion: reduce) {
+  .entity.zombie > .pose { background-position-x: 0; }
+  .entity.zombie.biting > .pose { background-position-x: calc(100% * 10 / 13); }
+  .entity.plant.firing > .pose { background-position-x: 0; }
+}
 .entity.pea, .demo-pea {
-  width: 16px;
-  height: 16px;
+  width: clamp(10px, var(--actor, 128px) * .19, 16px);
+  height: clamp(10px, var(--actor, 128px) * .19, 16px);
   background: radial-gradient(circle at 32% 25%,white 4%,#def75d 18%,#89c821 46%,#356914 74%);
   border: 1px solid #faff7a;
   border-radius: 50%;
@@ -216,7 +245,7 @@
   position: absolute;
   right: 100%;
   top: 25%;
-  width: 25px;
+  width: 155%;
   height: 50%;
   background: linear-gradient(90deg,transparent,#f6ef56ba,#fffebb);
   clip-path: polygon(0 50%,100% 0,100% 100%);

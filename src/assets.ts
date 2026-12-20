@@ -1,5 +1,6 @@
 // Shared by the preloader and the release-size check. Theme ornaments are optional.
-export const BATTLE_ART = ['shooter', 'sunflower', 'wall', 'zombie', 'sun', 'mower', 'shovel', 'seed', 'garden'];
+export const BATTLE_ART = ['shooter', 'sunflower', 'wall', 'zombie', 'sun', 'mower', 'shovel', 'seed', 'garden',
+  'zombie-poses', 'shooter-poses'];
 export const gardenFile = (name: string) => `garden/${name}.webp`;
 
 const images = new Map<string, Promise<void>>();

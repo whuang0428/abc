@@ -1,5 +1,5 @@
 import { PLANT_RULES } from './battle.ts';
-import type { Battle, BattleState, PlantKind } from './battle.ts';
+import type { Battle, BattleState, PlantKind, Zombie } from './battle.ts';
 
 interface Sprite {
   element: HTMLElement;
@@ -8,6 +8,8 @@ interface Sprite {
   x: number;
   hp?: number;
   biting: boolean;
+  frame?: number;
+  action?: { name: 'firing' | 'aiming'; start: number };
 }
 interface SunSprite { element: HTMLButtonElement; top: number }
 
@@ -17,6 +19,25 @@ function setText(node: HTMLElement, text: string): void {
 
 function lanes(rows: number[]): string {
   return `第 ${[...new Set(rows)].map(row => row + 1).join('、')} 路`;
+}
+
+// Each strip is one row. Percentages span the distance from first to last cell.
+function pose(sprite: Sprite, frame: number, count: number): void {
+  if (sprite.frame === frame) return;
+  sprite.frame = frame;
+  sprite.element.style.backgroundPositionX = `${frame / (count - 1) * 100}%`;
+}
+
+function zombiePose(z: Zombie, elapsed: number): number {
+  // Hold the bite even if its victim disappeared during the same update.
+  if (z.lastBite && (!z.targetId || z.targetId === z.lastBite.targetId)) {
+    const age = elapsed - z.lastBite.at;
+    if (age < .18) return 11;
+    if (z.targetId && age < .6) return age < .4 ? 12 : 13;
+  }
+  if (z.targetId) return z.biteElapsed < 1 ? 8 : z.biteElapsed < 1.65 ? 9 : 10;
+  // Sample from world position, so walking also slows down in retry mode.
+  return Math.floor((6 - z.x) * 80 + z.row * 3) % 8;
 }
 
 /** Cache DOM references and only write values that have actually changed. */
@@ -85,8 +106,11 @@ export class BattleRenderer {
       let sprite = this.sprites.get(id);
       if (!sprite) {
         const element = this.document.createElement('div');
-        element.className = `entity ${kind === 'zombie' ? 'zombie' : kind === 'pea' ? 'pea' : 'plant'}`;
-        element.innerHTML = kind === 'pea' ? '' : `${this.image(kind)}<span class="health-bar"><i></i></span>`;
+        element.className = `entity ${kind === 'zombie' || kind === 'pea' ? kind : 'plant'}`;
+        if (kind !== 'pea') {
+          const art = kind === 'zombie' || kind === 'shooter' ? '<span class="pose"></span>' : this.image(kind);
+          element.innerHTML = `${art}<span class="health-bar"><i></i></span>`;
+        }
         element.style.top = `${(row + 0.5) / state.rows * 100}%`;
         this.layer.append(element);
         sprite = { element, bar: element.querySelector<HTMLElement>('.health-bar i'), kind, x: NaN, biting: false };
@@ -103,9 +127,27 @@ export class BattleRenderer {
         }
         sprite.hp = hp;
       }
+      return sprite;
     };
-    for (const p of state.plants) put(p.id, p.kind, p.row, p.col, p.hp, PLANT_RULES[p.kind].hp);
-    for (const z of state.zombies) put(z.id, 'zombie', z.row, z.x, z.hp, 3, Boolean(z.targetId));
+    for (const p of state.plants) {
+      const sprite = put(p.id, p.kind, p.row, p.col, p.hp, PLANT_RULES[p.kind].hp);
+      if (p.kind !== 'shooter') continue;
+      const shot = this.spent !== state.ammoSpent && state.shooterActions.find(s => s.id === p.id);
+      if (sprite.action && (shot || state.elapsed - sprite.action.start >= .3)) {
+        sprite.element.classList.remove(sprite.action.name);
+        sprite.action = undefined;
+      }
+      if (shot) {
+        sprite.action = { name: shot.action, start: state.elapsed };
+        sprite.element.classList.add(shot.action);
+      }
+      const age = sprite.action?.name === 'firing' ? state.elapsed - sprite.action.start : .3;
+      pose(sprite, age < .075 ? 0 : age < .16 ? 1 : age < .24 ? 2 : 3, 4);
+    }
+    for (const z of state.zombies) {
+      const frame = zombiePose(z, state.elapsed);
+      pose(put(z.id, 'zombie', z.row, z.x, z.hp, 3, frame >= 8), frame, 14);
+    }
     for (const p of state.projectiles) put(p.id, 'pea', p.row, p.x);
     for (const [id, { element, kind }] of this.sprites) if (!alive.has(id)) {
       if (kind === 'pea') element.remove();
@@ -160,12 +202,6 @@ export class BattleRenderer {
       if (this.spent !== state.ammoSpent && state.firedRows.length) {
         const peas = state.shooterActions.filter(shot => shot.action === 'firing').length;
         this.lastShot = `${lanes(state.firedRows)}齐射 ${peas} 颗（本局 ${state.ammoSpent} 次）`;
-        for (const { id, action } of state.shooterActions) {
-          const element = this.sprites.get(id)?.element;
-          if (!element) continue;
-          element.classList.add(action);
-          this.later(() => element.classList.remove(action), 300);
-        }
       }
       this.spent = state.ammoSpent;
       const used = state.rescues.flatMap((available, row) => available ? [] : [row]);

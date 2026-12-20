@@ -1,7 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHarness } from './helpers/game-harness.ts';
+import { createHarness, flush } from './helpers/game-harness.ts';
+import type { ElementStub } from './helpers/game-harness.ts';
 import { freshProgress } from '../src/progress.ts';
+
+function pose(sprite: ElementStub): number {
+  const last = sprite.classList.contains('zombie') ? 13 : 3;
+  return Math.round(parseFloat(sprite.style.backgroundPositionX) * last / 100);
+}
 
 test('unchanged battle state performs no DOM writes or queries after initialization', async () => {
   const { api, document, prepareBattle } = createHarness();
@@ -24,6 +30,48 @@ test('moving zombies update positions without rewriting static HUD, plants or he
   assert.equal(document.counts.writes, 1);
   assert.deepEqual(document.counts.byWrite, { 'style.left': 1 });
   assert.equal(document.counts.queries, 0);
+});
+
+test('a full stride uses all eight walking poses and never a bite pose', async () => {
+  const h = createHarness(); await h.prepareBattle(); h.api.begin();
+  const battle = h.api.state().battle!;
+  battle.update(30); h.api.drawBattle();
+  const walker = h.document.querySelector('.zombie')!;
+  const frames = new Set<number>();
+  for (let i = 0; i < 80; i++) {
+    battle.update(.05); h.api.drawBattle(); frames.add(pose(walker));
+  }
+  assert.deepEqual(frames, new Set([0, 1, 2, 3, 4, 5, 6, 7]));
+});
+
+test('jaws close on damage, including the last bite but not a shoveled target', async () => {
+  const h = createHarness(); await h.prepareBattle(); h.api.begin();
+  const battle = h.api.state().battle!, state = battle.state;
+  state.sun = 100;
+  assert.ok(battle.plant('wall', 0, 1));
+  assert.ok(battle.plant('sunflower', 1, 1));
+  state.plants[0].hp = 2;
+  state.zombies = [0, 1].map(row => ({ id: 'biter-' + row, row, x: 1.45, hp: 3, biteElapsed: 0, targetId: null }));
+  const at = (time: number) => { battle.update(time - state.elapsed); h.api.drawBattle(); };
+  at(.05);
+  const [biter, interrupted] = h.document.querySelectorAll('.zombie');
+  assert.equal(pose(biter), 8);
+  at(1.3); assert.equal(pose(biter), 9);
+  at(1.99); assert.equal(pose(biter), 10);
+  assert.ok(battle.removePlant(1, 1));
+  at(2);
+  assert.equal(state.plants[0].hp, 1);
+  assert.equal(pose(biter), 11);
+  assert.ok(pose(interrupted) < 8);
+  at(2.3); assert.equal(pose(biter), 12);
+  at(2.5); assert.equal(pose(biter), 13);
+  at(3.95); assert.equal(pose(biter), 10);
+  at(4.05); // The last bite and walking past the missing plant share a draw.
+  assert.equal(state.plants.length, 0);
+  assert.equal(state.zombies[0].targetId, null);
+  assert.equal(pose(biter), 11);
+  at(4.4);
+  assert.ok(pose(biter) < 8);
 });
 
 test('plant occupancy and departing sprites track real planting and shoveling', async () => {
@@ -149,6 +197,7 @@ test('instant hits and rescues identify both lanes without replacing the next ar
   assert.match(event, /第 1 路齐射 1 颗/);
   assert.match(event, /本局 1 次/);
   assert.equal(h.document.querySelectorAll('.firing').length, 1);
+  assert.equal(pose(h.document.querySelector('.firing')!), 0);
   assert.match(event, /第 2 路已用救援/);
   assert.match(h.document.ids.get('enemy-warning')!.textContent, /3 秒后来客/);
   assert.equal(h.document.ids.get('wave-label')!.textContent, `已清除 1 / ${state.totalZombies}`);
@@ -203,12 +252,25 @@ test('one energy animates just the eligible shooters, including support for a fi
   const plants = h.document.querySelectorAll('.plant');
   assert.deepEqual(h.document.querySelectorAll('.firing'), [plants[1], plants[2]]);
   assert.deepEqual(h.document.querySelectorAll('.aiming'), [plants[0]]);
+  assert.deepEqual(plants.slice(0, 3).map(pose), [3, 0, 0]);
   assert.equal(h.document.querySelectorAll('.pea').length, 2);
   assert.equal(h.document.ids.get('ammo-count')!.textContent, '0 / 12');
   assert.match(h.document.ids.get('battle-event')!.textContent, /第 1 路齐射 2 颗（本局 1 次）/);
   h.document.resetCounts(); h.api.drawBattle();
   assert.equal(h.document.counts.writes, 0);
+  h.api.pause(); h.frames(4);
+  assert.equal(pose(plants[1]), 0);
+  await h.api.resume(); h.frames(1);
+  assert.equal(battle.focus, 'listening');
+  assert.equal(pose(plants[1]), 1);
   h.frames(4);
+  assert.equal(pose(plants[1]), 1);
+  assert.ok(plants[1].classList.contains('firing'));
+  h.api.audio.finish(); await flush();
+  h.frames(2); // Two 100 ms frames at half speed.
+  assert.equal(pose(plants[1]), 2);
+  h.frames(3);
+  assert.equal(pose(plants[1]), 3);
   assert.equal(h.document.querySelectorAll('.firing').length, 0);
   assert.equal(h.document.querySelectorAll('.aiming').length, 0);
 });

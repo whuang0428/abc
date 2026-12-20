@@ -429,8 +429,10 @@ test('zombies bite blockers every two seconds, and slow mode changes walking onl
   battle.state.zombies = [zombie('biter', 0, 2.45)];
   battle.update(1.99);
   assert.equal(battle.state.plants[0].hp, 12);
+  assert.equal(battle.state.zombies[0].lastBite, undefined);
   battle.update(0.01);
   assert.equal(battle.state.plants[0].hp, 11);
+  assert.deepEqual(battle.state.zombies[0].lastBite, { at: battle.state.elapsed, targetId: battle.state.plants[0].id });
   const normal = new Battle(options);
   const slow = new Battle({ ...options, slow: true });
   normal.start(); slow.start();
@@ -440,6 +442,40 @@ test('zombies bite blockers every two seconds, and slow mode changes walking onl
   assert.ok(Math.abs(slowDistance / normalDistance - 0.75) < 1e-8);
   assert.equal(normal.state.spawned, slow.state.spawned);
   assert.deepEqual(normal.state.suns, slow.state.suns);
+});
+
+test('each attacker retains its last bite when a fatal hit and walking share a frame', () => {
+  const battle = fundedBattle();
+  battle.plant('shooter', 0, 2);
+  const { state } = battle;
+  const plant = state.plants[0];
+  state.zombies = [zombie('first', 0, 2.45), zombie('second', 0, 2.45)];
+  battle.update(3.95);
+  assert.equal(plant.hp, 2);
+  battle.update(0.1);
+  assert.equal(state.plants.length, 0);
+  assert.equal(state.zombies.length, 2);
+  for (const enemy of state.zombies) {
+    assert.equal(enemy.targetId, null);
+    assert.ok(enemy.lastBite);
+    assert.equal(enemy.lastBite.targetId, plant.id);
+    assert.ok(Math.abs(enemy.lastBite.at - 4) < 1e-8);
+  }
+});
+
+test('shoveling and replanting do not transfer a pending bite to the new plant', () => {
+  const battle = fundedBattle();
+  battle.plant('wall', 0, 2);
+  const enemy = zombie('biter', 0, 2.45);
+  battle.state.zombies = [enemy];
+  battle.update(1.95);
+  battle.removePlant(0, 2);
+  battle.plant('sunflower', 0, 2);
+  battle.update(0.05);
+  assert.equal(enemy.lastBite, undefined);
+  assert.equal(battle.state.plants[0].hp, 4);
+  battle.update(1.95);
+  assert.deepEqual(enemy.lastBite, { at: battle.state.elapsed, targetId: battle.state.plants[0].id });
 });
 
 test('malformed configuration and commands fail without corrupting state', () => {
