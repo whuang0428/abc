@@ -160,6 +160,17 @@ test('only the original course accepts a pending or completed lesson 25 in a bac
   assert.equal(p.completed.length, 25);
   assert.equal(p.pendingLesson, undefined);
   restore();
+  assert.deepEqual(p.lastFinale, targets);
+  for (const lastFinale of [targets.slice(1), [...targets.slice(1), targets[1]], LEVELS[0].wordIds]) {
+    assert.equal(previewBackup(exportBackup({ ...p, lastFinale }, 1), ids, target), null);
+  }
+  const repeated = { level: 25, words: [targets[0]], targets };
+  assert.equal(previewBackup(exportBackup({ ...p, pendingLesson: repeated }, 1), ids, target), null);
+  const replay = selectLessonWords(levelsFor(p)[24], WORDS, p).map(w => w.id);
+  assert.ok(replay.every(id => !targets.includes(id)));
+  recordFirstChoice(p, replay[0], true);
+  recordLessonWord(p, 25, replay[0], replay);
+  restore();
   completeLevel(p, 26);
   assert.equal(p.completed.length, 25);
   assert.equal(previewBackup(exportBackup({ ...p, completed: [...p.completed, 26] }, 1), ids, target), null);

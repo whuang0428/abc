@@ -12,13 +12,16 @@ export interface Question {
   selectedId: string | null;
 }
 
+function byPracticeAge({ stats }: Progress) {
+  return (a: Word, b: Word) =>
+    (stats[a.id]?.lastPracticed ?? 0) - (stats[b.id]?.lastPracticed ?? 0) ||
+    (stats[a.id]?.attempts ?? 0) - (stats[b.id]?.attempts ?? 0);
+}
+
 /** Reserve one place for an unpractised or long-neglected word even during a run of errors. */
 function reviewPool(words: Word[], progress: Progress, limit: number, now: number): Word[] {
   if (!(limit >= 1)) return [];
-  const stats = progress.stats, day = localDay(now);
-  const oldest = (a: Word, b: Word) =>
-    (stats[a.id]?.lastPracticed ?? 0) - (stats[b.id]?.lastPracticed ?? 0) ||
-    (stats[a.id]?.attempts ?? 0) - (stats[b.id]?.attempts ?? 0);
+  const stats = progress.stats, day = localDay(now), oldest = byPracticeAge(progress);
   const priority = (w: Word) => stats[w.id]?.needsReview ? 2 : Number(reviewDue(stats[w.id], day));
   const ranked = words.sort((a, b) => priority(b) - priority(a) || oldest(a, b));
   if (ranked.length <= limit || limit === 1) return ranked.slice(0, limit);
@@ -26,16 +29,35 @@ function reviewPool(words: Word[], progress: Progress, limit: number, now: numbe
   return [...ranked.slice(0, limit - 1), rest.reduce((a, b) => oldest(a, b) <= 0 ? a : b)];
 }
 
-/** The finale takes the highest-priority word from each of ten different themes. */
+/** Leave four places for neglected words even when many mistakes are outstanding. */
+function finaleWords(eligible: Word[], progress: Progress, now: number): Word[] {
+  // Each eligible theme has at least three words and the last set used only one.
+  const pool = eligible.filter(w => !progress.lastFinale?.includes(w.id));
+  const day = localDay(now), oldest = byPracticeAge(progress);
+  const priority = (w: Word) => {
+    const s = progress.stats[w.id];
+    if (s?.needsReview) return 3;
+    if (!s || !reviewDue(s, day)) return 0;
+    return s.firstCorrect < s.attempts ? 2 : 1;
+  };
+  const chosen = new Map<Word['theme'], Word>();
+  function take(words: Word[], limit: number) {
+    for (const word of words) {
+      if (chosen.size >= limit) break;
+      if (!chosen.has(word.theme)) chosen.set(word.theme, word);
+    }
+  }
+  take(pool.sort((a, b) => priority(b) - priority(a) || oldest(a, b)), LESSON_SIZE - 4);
+  take(pool.sort(oldest), LESSON_SIZE);
+  return [...chosen.values()];
+}
+
 export function selectLessonWords(level: Level, all: Word[], progress: Progress, now = Date.now()): Word[] {
   const core = all.filter(w => level.wordIds.includes(w.id));
   const count = LESSON_SIZE - core.length;
   if (!count) return core;
   const eligible = eligibleReviewWords(all, progress);
-  if (!level.wordIds.length) {
-    const ranked = reviewPool(eligible, progress, eligible.length, now);
-    return ranked.filter((w, i) => ranked.findIndex(other => other.theme === w.theme) === i).slice(0, count);
-  }
+  if (!level.wordIds.length) return finaleWords(eligible, progress, now);
   // A replay of the first two lessons must also fit the offline pack.
   const pool = all.filter(w => !level.wordIds.includes(w.id) &&
     (level.id <= 2 ? w.theme === 'animals' : w.theme === level.theme));

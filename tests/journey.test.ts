@@ -161,6 +161,49 @@ test('players who finished both original animal lessons cover 120 words by garde
   }
 });
 
+for (const finale of [24, 25]) test(`garden ${finale} rotates review words across replays and reloads without unlocking twice`, () => {
+  let progress = freshProgress();
+  if (finale === 25) delete progress.mixedLessons;
+  const course = Array.from({ length: finale }, (_, i) => i + 1);
+  progress.completed = course.slice(0, -1);
+  let now = Date.UTC(2026, 0, 1, 12);
+  for (const word of WORDS) recordFirstChoice(progress, word.id, true, now++);
+  let previous: string[] = [];
+
+  function play(correct: boolean) {
+    const level = levelsFor(progress).at(-1)!;
+    assert.equal(level.id, finale);
+    const words = selectLessonWords(level, WORDS, progress, now);
+    const targets = words.map(w => w.id);
+    assert.equal(targets.length, 10);
+    assert.equal(new Set(words.map(w => w.theme)).size, 10);
+    assert.deepEqual(targets.filter(id => previous.includes(id)), [], 'Consecutive reviews share no words');
+    const deck = new QuestionDeck(words, WORDS, progress, () => .37, now);
+    for (let i = 0; i < targets.length; i++) {
+      const { id } = deck.nextMissing().word;
+      recordFirstChoice(progress, id, correct, now++);
+      recordLessonWord(progress, finale, id, targets);
+    }
+    assert.deepEqual(progress.completed, course);
+    assert.equal(progress.pendingLesson, undefined);
+    previous = targets;
+    return targets;
+  }
+
+  const missed = play(false);
+  play(true);
+  const retry = play(false);
+  assert.ok(retry.some(id => missed.includes(id)), 'Missed words return after a different set');
+
+  let raw: string | null = null;
+  const storage = { getItem: () => raw, setItem: (_key: string, value: string) => { raw = value; } };
+  assert.ok(saveProgress(storage, progress));
+  const loaded = loadProgress(storage, new Set(WORDS.map(w => w.id)));
+  assert.equal(loaded.status, 'ok');
+  progress = loaded.progress;
+  play(true);
+});
+
 test('seeded lessons end after ten submissions and never advance while waiting for an answer', () => {
   for (const [index, configuration] of PRESSURE_LEVELS.entries()) {
     const { rows, totalZombies, spawnInterval } = LEVELS[index];

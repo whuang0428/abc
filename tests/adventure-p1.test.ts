@@ -213,6 +213,40 @@ for (const total of [24, 25]) test(`completed ${total}-level course can replay i
   assert.ok(h.api.state().deck!.targetWords.some(w => w.id === 'cat'));
 });
 
+test('a replay keeps the recap and resumes the same remaining words before rotating on retry', async () => {
+  const h = createHarness(undefined, profile(24));
+  await h.startBattle(24);
+  const first = h.api.state().question!.word.id;
+  h.document.click('answer', first);
+  const { progress, status } = reload(h);
+  assert.equal(status, 'ok');
+  const targets = progress.pendingLesson!.targets!;
+  assert.equal(progress.lastFinale, undefined);
+  // A new mistake outside the set must wait for the next round.
+  const missed = WORDS.find(w => !targets.includes(w.id))!.id;
+  recordFirstChoice(progress, missed, false);
+  const resumed = createHarness(undefined, progress);
+  assert.match(resumed.document.app.innerHTML, /已练 1\/10，继续练 9 个词/);
+  resumed.document.click('recap');
+  assert.match(resumed.document.app.innerHTML, /继续练第 24 关/);
+  resumed.document.click('level', '24'); await flush();
+  const answered = new Set([first]);
+  for (let i = 1; i < 10; i++) {
+    const id = resumed.api.state().question!.word.id;
+    answered.add(id);
+    resumed.api.audio.finish(); await flush();
+    resumed.document.click('answer', id);
+    resumed.api.audio.finish(); await flush();
+    if (i < 9) resumed.document.click('practice-next');
+  }
+  assert.deepEqual(answered, new Set(targets));
+  assert.deepEqual(reload(resumed).progress.lastFinale, targets);
+  resumed.document.click('retry'); await flush();
+  const next = resumed.api.state().deck!.targetWords;
+  assert.ok(next.some(w => w.id === missed));
+  assert.ok(next.every(w => !answered.has(w.id)));
+});
+
 test('invalid P1 extensions remain intact instead of being overwritten', () => {
   const h = createHarness();
   for (const data of [{ leaves: [0] }, { leaves: [3,3] }, { leaves: [13] }, { phrases: { correct: 2, attempts: 1 } },

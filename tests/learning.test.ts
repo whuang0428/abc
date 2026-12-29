@@ -373,6 +373,29 @@ test('the finale selects one word per theme, keeps mistakes and rejects a single
   assert.equal(validProgress({ ...p, mixedLessons: 'no' }, ids), false);
 });
 
+test('the finale balances persistent mistakes with the oldest words from other themes', () => {
+  const p = freshProgress();
+  const now = new Date(2026, 4, 15, 12).getTime();
+  const firstPerTheme = WORDS.filter((_, i) => i % 10 === 0);
+  for (const w of WORDS) recordFirstChoice(p, w.id, true, now - 100);
+  const neglected = WORDS.filter((_, i) => i >= 80 && i % 10 === 1);
+  for (const w of neglected) p.stats[w.id].lastPracticed = now - 500;
+  for (const [i, w] of firstPerTheme.entries()) recordFirstChoice(p, w.id, false, now + i);
+  const targets = selectLessonWords(LEVELS[23], WORDS, p, now + 20);
+  assert.deepEqual(targets, [...firstPerTheme.slice(0, 6), ...neglected]);
+});
+
+test('when a corrected mistake is due, it outranks a due word with no mistakes', () => {
+  const p = freshProgress();
+  const day = 86_400_000;
+  const now = new Date(2026, 4, 15, 12).getTime();
+  for (const w of WORDS) recordFirstChoice(p, w.id, true, now - 10 * day);
+  recordFirstChoice(p, 'dog', false, now - 6 * day);
+  for (const id of ['cat', 'duck', 'dog', 'fish', 'cow', 'dog']) recordFirstChoice(p, id, true, now - 5 * day);
+  assert.equal(p.stats.dog.needsReview, false);
+  assert.equal(selectLessonWords(LEVELS[23], WORDS, p, now)[0].id, 'dog');
+});
+
 test('valid legacy saves migrate once while retaining v1 bytes and all historical counters', () => {
   const legacy = legacyProgress(), raw = JSON.stringify(legacy, null, 2);
   const storage = memoryStorage([[LEGACY_STORAGE_KEY, raw]]);

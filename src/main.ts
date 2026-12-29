@@ -229,12 +229,13 @@ function home(): void {
   const pending = progress.pendingLesson;
   const credit = carriedReviews(progress).length;
   const goal = pending && !credit ? lessonTargets(pending).length : LESSON_SIZE;
+  const recapButton = `<button class="button primary large" data-action="recap">${image('trophy')}花园回顾</button>`;
   const destination = credit
     ? `<button class="button primary large" data-action="level" data-id="2">第 2 关 · 已练 ${credit}/${goal}，认识水果</button>`
     : pending && !offlineDone
-    ? `<button class="button primary large" data-action="level" data-id="${pending.level}">第 ${pending.level} 关 · 已练 ${pending.words.length}/${goal}，继续练 ${goal - pending.words.length} 个词</button>`
+    ? `<button class="button primary large" data-action="level" data-id="${pending.level}">第 ${pending.level} 关 · 已练 ${pending.words.length}/${goal}，继续练 ${goal - pending.words.length} 个词</button>${next ? '' : recapButton}`
     : offlineDone ? '<button class="button primary large" data-action="level" data-id="1">再玩动物伙伴</button>' : next ? `<button class="button primary large" data-action="level" data-id="${next.id}">${image('seed')} ${progress.completed.length ? '继续冒险 · 第 ' + next.id + ' 关' : '开始守护'}</button>`
-    : `<button class="button primary large" data-action="recap">${image('trophy')}花园回顾</button>`;
+    : recapButton;
   const practice = practiceSize ? `<section class="practice-picker" aria-label="轻松练">
       ${image('seed')}<div><h2>轻松练 · ${practiceSize} 词</h2><p>先听一听，看看还记得吗？</p></div>
       <button class="button primary listen" data-action="listen">${soundIcon}听音选图</button>
@@ -823,7 +824,7 @@ function recap(): void {
     <div class="practiced-words">${mistakes.slice(0, 5).map(w => `<button class="word-chip" data-action="word-audio" data-id="${w.id}">${wordImage(w)}${w.english}${soundIcon}</button>`).join('')}</div>
     <div class="result-actions">
       ${selectErrorWords(available(), progress).length === 3 ? '<button class="button" data-action="errors">再练易错词</button>' : ''}
-      <button class="button primary" data-action="level" data-id="${lastLevel}">再玩第 ${lastLevel} 关</button>
+      <button class="button primary" data-action="level" data-id="${lastLevel}">${progress.pendingLesson ? '继续练' : '再玩'}第 ${lastLevel} 关</button>
       <button class="button" data-action="home">跳过，回花园</button>
     </div></main>${footer()}</div>`;
   watchCards();

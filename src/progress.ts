@@ -47,6 +47,8 @@ export interface Progress {
   mixedLessons?: true;
   /** Older five-word lessons have no snapshot. */
   pendingLesson?: { level: number; words: string[]; targets?: string[] };
+  /** Only the last finished comprehensive review, shared by all replay entry points. */
+  lastFinale?: string[];
   seen: string[];
   stats: Record<string, WordStat>;
   seconds: number;
@@ -174,6 +176,11 @@ export function lessonTargets(pending: NonNullable<Progress['pendingLesson']>): 
   return pending.targets ?? LEGACY_COURSE[pending.level - 1].wordIds;
 }
 
+// Once the course is complete, only its finale keeps a resumable replay.
+function lessonForAnswers(course: Level[], completed: number): Level {
+  return course[completed] ?? course.at(-1)!;
+}
+
 function validTargets(progress: Progress, lesson: Level, targets: string[]): boolean {
   if (!Array.isArray(targets) || targets.length !== LESSON_SIZE || new Set(targets).size !== LESSON_SIZE ||
     !lesson.wordIds.every(id => targets.includes(id))) return false;
@@ -184,16 +191,23 @@ function validTargets(progress: Progress, lesson: Level, targets: string[]): boo
   return lesson.id > 2 || words.every(w => w.theme === 'animals' || lesson.wordIds.includes(w.id));
 }
 
+function validLessonPlan(p: Progress, lesson: Level, targets?: string[]): boolean {
+  if (targets === undefined) return lesson.wordIds.length > 0;
+  return validTargets(p, lesson, targets) && !targets.some(id => p.lastFinale?.includes(id));
+}
+
 export function validProgress(value: unknown, ids: Set<string>): value is Progress {
   if (!validBase(value, ids, 2)) return false;
   const p = value as Progress;
   if (p.mixedLessons !== undefined && p.mixedLessons !== true) return false;
+  // Validate the saved course before projecting a different lesson for play.
+  const course = p.mixedLessons ? LEVELS : LEGACY_COURSE;
+  if (p.lastFinale !== undefined && (p.completed.length !== course.length ||
+    !validTargets(p, course.at(-1)!, p.lastFinale) || !p.lastFinale.every(id => p.stats[id]?.attempts > 0))) return false;
   const pending = p.pendingLesson;
   if (pending !== undefined) {
-    // Validate the saved course before projecting a different lesson for play.
-    const lesson = (p.mixedLessons ? LEVELS : LEGACY_COURSE)[p.completed.length];
-    if (!pending || !lesson || pending.level !== lesson.id ||
-      (pending.targets !== undefined && !validTargets(p, lesson, pending.targets))) return false;
+    const lesson = lessonForAnswers(course, p.completed.length);
+    if (!pending || pending.level !== lesson.id || !validLessonPlan(p, lesson, pending.targets)) return false;
     const targets = lessonTargets(pending);
     if (!Array.isArray(pending.words) || !pending.words.length || pending.words.length >= targets.length ||
       new Set(pending.words).size !== pending.words.length ||
@@ -460,15 +474,15 @@ export function completeLevel(progress: Progress, id: number): void {
 /** Called after a submitted answer in the current campaign lesson or its makeup. */
 export function recordLessonWord(progress: Progress, level: number, id: string, targets?: string[]): void {
   const levels = levelsFor(progress);
-  const lesson = levels[progress.completed.length];
-  if (!lesson || lesson.id !== level || !progress.stats[id]?.attempts) return;
+  const lesson = lessonForAnswers(levels, progress.completed.length);
+  if (lesson.id !== level || !progress.stats[id]?.attempts) return;
   let pending = progress.pendingLesson;
   const carried = level === 2 ? carriedReviews(progress) : [];
   if (!pending || carried.length) {
     // Switch only on a real answer to the new lesson, after its cards have
     // played. Keep all statistics, even for answers beyond the five credits.
     if (carried.length && !carried.every(word => targets?.includes(word))) return;
-    if (targets !== undefined && !validTargets(progress, lesson, targets)) return;
+    if (!validLessonPlan(progress, lesson, targets)) return;
     pending = { level, words: carried };
     if (targets) pending.targets = [...targets];
   }
@@ -476,6 +490,11 @@ export function recordLessonWord(progress: Progress, level: number, id: string, 
   if (pending.level !== level || !required.includes(id) || pending.words.includes(id)) return;
   if (levels === LEVELS && pending.targets) progress.mixedLessons = true;
   pending.words.push(id);
-  if (pending.words.length === required.length) completeLevel(progress, level);
-  else progress.pendingLesson = pending;
+  if (pending.words.length < required.length) {
+    progress.pendingLesson = pending;
+    return;
+  }
+  if (!lesson.wordIds.length) progress.lastFinale = [...required];
+  if (progress.completed.includes(level)) delete progress.pendingLesson;
+  else completeLevel(progress, level);
 }
