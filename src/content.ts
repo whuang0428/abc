@@ -72,6 +72,12 @@ export const LEVELS: Level[] = LEGACY_LEVELS.map((level, index) => {
     : { ...level, title: '综合复习', wordIds: [] };
 });
 
+// Keep the original 24 units intact and share the same review finale.
+export const LEGACY_COURSE: Level[] = [
+  ...LEGACY_LEVELS,
+  { ...LEVELS[LEVELS.length - 1], id: LEGACY_LEVELS.length + 1 },
+];
+
 export const OFFLINE_WORDS = WORDS.filter(w => LEVELS[0].wordIds.includes(w.id) || LEVELS[1].wordIds.includes(w.id));
 
 /** Optional runs share the lesson and never change the campaign's level data. */

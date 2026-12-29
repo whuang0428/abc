@@ -20,7 +20,7 @@ async function lesson(h: Harness) {
   }
 }
 
-test('all 25 old save positions map to twelve illustrated chapters and exactly the next lesson', () => {
+test('all new course positions map to twelve illustrated chapters and end at lesson 24', () => {
   for (let n = 0; n <= 24; n++) {
     const h = createHarness(undefined, profile(n));
     const html = h.document.app.innerHTML;
@@ -31,6 +31,8 @@ test('all 25 old save positions map to twelve illustrated chapters and exactly t
     assert.deepEqual(steps.map(e => e.dataset.id), n < 24 ? [String(n + 1)] : []);
     assert.equal((html.match(/✓ 已完成/g) ?? []).length, n);
     assert.equal(h.document.actions.has('recap'), n === 24);
+    assert.match(html, /\/ 24 关/);
+    assert.doesNotMatch(html, /data-id="25"/);
     if (n < 23) {
       h.document.click('level', String(n + 2));
       assert.equal(h.api.state().view, 'home');
@@ -166,23 +168,46 @@ test('completed reviews light a chapter only once, partial and zero-answer runs 
   }
 });
 
-test('old completed save can replay the ending, hear mistakes and skip without extra awards', async () => {
+test('an old 24-level finish unlocks review without changing any saved records', async () => {
+  const p = profile(24);
+  delete p.mixedLessons;
+  recordFirstChoice(p, 'swim', false);
+  p.leaves = [3, 5];
+  const h = createHarness(undefined, p);
+  assert.match(h.document.app.innerHTML, /已完成 <b>24<\/b> \/ 25 关/);
+  assert.match(h.document.app.innerHTML, /继续冒险 · 第 25 关/);
+  assert.equal(h.document.actions.has('recap'), false);
+  assert.deepEqual(reload(h).progress, p);
+  h.document.click('level', '25'); await flush();
+  assert.equal(h.api.state().view, 'battle');
+  const words = h.api.state().deck!.targetWords;
+  assert.equal(new Set(words.map(w => w.theme)).size, 10);
+  assert.ok(words.some(w => w.id === 'swim'));
+  assert.deepEqual(reload(h).progress, p);
+});
+
+for (const total of [24, 25]) test(`completed ${total}-level course can replay its own ending and hear mistakes without extra awards`, async () => {
   const initial = profile(24);
-  delete initial.mixedLessons;
+  if (total === 25) {
+    delete initial.mixedLessons;
+    initial.completed.push(25);
+  }
   recordFirstChoice(initial, 'cat', false);
   const h = createHarness(undefined, initial);
   for (let n = 0; n < 2; n++) {
     h.document.click('recap');
     assert.match(h.document.app.innerHTML, /易错词/);
+    assert.ok(h.document.app.innerHTML.includes(`完成 ${total} 关`));
+    assert.ok(h.document.app.innerHTML.includes(`再玩第 ${total} 关`));
     assert.equal(h.document.querySelectorAll('.word-chip').length, 1);
     h.document.click('word-audio', 'cat');
     assert.equal(h.api.audio.spoken.at(-1), 'cat');
     h.document.click('home');
-    assert.equal(reload(h).progress.completed.length, 24);
+    assert.equal(reload(h).progress.completed.length, total);
     assert.equal(reload(h).progress.leaves, undefined);
     assert.equal(reload(h).progress.stats.cat.attempts, 1);
   }
-  h.document.click('recap'); h.document.click('level', '24'); await flush();
+  h.document.click('recap'); h.document.click('level', String(total)); await flush();
   assert.equal(h.api.state().view, 'battle');
   assert.match(h.document.app.innerHTML, /综合复习/);
   assert.ok(h.api.state().deck!.targetWords.some(w => w.id === 'cat'));

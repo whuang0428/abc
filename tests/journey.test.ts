@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { WORDS, LEVELS } from '../src/content.ts';
 import { QuestionDeck, selectLessonWords } from '../src/questions.ts';
-import { freshProgress, markSeen, recordFirstChoice, recordLessonWord, saveProgress, loadProgress, STORAGE_KEY } from '../src/progress.ts';
+import { freshProgress, levelsFor, lessonTargets, markSeen, recordFirstChoice, recordLessonWord, saveProgress, loadProgress, STORAGE_KEY } from '../src/progress.ts';
 import { simulatePlay, PRESSURE_LEVELS } from '../scripts/simulate.ts';
 
 // Domain integration only. Audio playback and tablet layout require UI checks.
@@ -109,6 +109,56 @@ test('24 gardens in slow mode teach all 120 words and preserve learning, stars, 
   assert.equal(totalAnswers, 240);
   assert.ok(Object.values(progress.stats).some(stat => stat.needsReview));
   assert.ok(Object.values(progress.stats).some(stat => stat.starEarned));
+});
+
+test('players who finished both original animal lessons cover 120 words by garden 24 and resume review in garden 25', () => {
+  const ids = new Set(WORDS.map(w => w.id));
+  let progress = freshProgress();
+  delete progress.mixedLessons;
+  progress.completed = [1, 2];
+  for (const word of WORDS.filter(w => w.theme === 'animals')) recordFirstChoice(progress, word.id, true);
+  let raw: string | null = null;
+  const storage = { getItem: () => raw, setItem: (_key: string, value: string) => { raw = value; } };
+  function reload() {
+    assert.ok(saveProgress(storage, progress));
+    const loaded = loadProgress(storage, ids);
+    assert.equal(loaded.status, 'ok');
+    progress = loaded.progress;
+    assert.equal(levelsFor(progress).length, 25);
+  }
+
+  reload();
+  for (let n = 3; n <= 25; n++) {
+    const level = levelsFor(progress)[n - 1];
+    assert.equal(level.id, n);
+    const words = selectLessonWords(level, WORDS, progress);
+    const targets = words.map(w => w.id);
+    assert.equal(new Set(targets).size, 10);
+    assert.equal(targets.filter(id => !progress.seen.includes(id)).length, n === 25 ? 0 : 5);
+    if (n === 25) assert.equal(new Set(words.map(w => w.theme)).size, 10);
+    targets.forEach(id => markSeen(progress, id));
+    let deck = new QuestionDeck(words, WORDS, progress, () => .37);
+    for (let i = 0; i < 10; i++) {
+      const { id } = deck.nextMissing().word;
+      recordFirstChoice(progress, id, true);
+      recordLessonWord(progress, n, id, targets);
+      if (n === 25 && i === 3) {
+        reload();
+        const pending = progress.pendingLesson;
+        assert.ok(pending);
+        assert.equal(pending.level, 25);
+        assert.equal(pending.words.length, 4);
+        assert.deepEqual(lessonTargets(pending), targets);
+        const remaining = WORDS.filter(w => lessonTargets(pending).includes(w.id) && !pending.words.includes(w.id));
+        assert.equal(remaining.length, 6);
+        deck = new QuestionDeck(remaining, WORDS, progress, () => .37);
+      }
+    }
+    if (n === 24) assert.deepEqual(new Set(Object.keys(progress.stats)), ids);
+    reload();
+    assert.equal(progress.completed.at(-1), n);
+    assert.equal(progress.pendingLesson, undefined);
+  }
 });
 
 test('seeded lessons end after ten submissions and never advance while waiting for an answer', () => {

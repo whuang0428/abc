@@ -203,8 +203,7 @@ function lightLeaves(): string {
   return `<p class="leaf-note">点亮了 ${leaves.size - before} 片金叶！已收集 ${leaves.size} / 12</p>`;
 }
 
-function chapterMap(next?: Level): string {
-  const course = levelsFor(progress);
+function chapterMap(course: Level[], next?: Level): string {
   return chapters.map((theme, index) => {
     const levels = course.filter(l => l.theme === theme && (!offline || l.id <= 2));
     if (!levels.length) return '';
@@ -223,7 +222,8 @@ function chapterMap(next?: Level): string {
 
 function home(): void {
   leave(); view = 'home';
-  const next = levelsFor(progress).find(l => !progress.completed.includes(l.id));
+  const course = levelsFor(progress);
+  const next = course.find(l => !progress.completed.includes(l.id));
   const offlineDone = offline && progress.completed.includes(2);
   const practiceSize = Math.min(5, eligibleReviewWords(available(), progress).length);
   const pending = progress.pendingLesson;
@@ -255,8 +255,8 @@ function home(): void {
       </div>
     </section>
     ${practice}<section class="worlds"><div class="section-heading"><div><span class="eyebrow">ADVENTURE</span><h2>选择章节</h2></div>
-      <span class="progress-note">已完成 <b>${progress.completed.length}</b> / 24 关 · 金叶 <b>${leafCount()}</b> / 12</span></div>
-    <p>完成轻松练或复习守护战，点亮练过的章节金叶。</p><div class="chapters">${chapterMap(next)}</div></section></main>${footer()}</div>`;
+      <span class="progress-note">已完成 <b>${progress.completed.length}</b> / ${course.length} 关 · 金叶 <b>${leafCount()}</b> / 12</span></div>
+    <p>完成轻松练或复习守护战，点亮练过的章节金叶。</p><div class="chapters">${chapterMap(course, next)}</div></section></main>${footer()}</div>`;
 }
 
 async function openLevel(id: number, review = false, slow = false, mode: typeof runMode = 'full'): Promise<void> {
@@ -783,7 +783,7 @@ function finish(): void {
   const missed = currentWords.filter(w => !session.words.has(w.id)).length;
   const complete = lesson ? !missed : state?.phase === 'won' && state.openingRow === undefined;
   const rescues = state?.rescues.filter(available => !available).length;
-  const next = lesson && complete && currentLevel.id < (offline ? 2 : LEVELS.length);
+  const next = lesson && complete && currentLevel.id < (offline ? 2 : levelsFor(progress).length);
   const title = lesson ? complete ? `本关 ${lessonWords.length} 个词都练完啦！` : '还差 ' + missed + ' 个词就过关'
     : !complete ? '下次再来守护吧' : runMode === 'special' ? '第 3 路挑战成功！' : '花园守住啦！';
   const advice = lesson && missed ? '补练剩下的单词就好，不用重新守护。'
@@ -811,18 +811,19 @@ function finish(): void {
 }
 
 function recap(): void {
-  if (!progress.completed.includes(24)) return;
+  const lastLevel = levelsFor(progress).length;
+  if (!progress.completed.includes(lastLevel)) return;
   leave(); view = 'result';
   const mistakes = WORDS.filter(w => progress.stats[w.id]?.needsReview);
   app.innerHTML = `<div class="site-wrap journey">${header(true)}<main class="result-main recap">
     <div class="result-badge">${image('trophy')}</div><h1>十二座花园都练完啦！</h1>
-    <p>完成 24 关 · 见过 ${progress.seen.length} 个词 · 点亮 ${leafCount()} 片金叶</p>
+    <p>完成 ${lastLevel} 关 · 见过 ${progress.seen.length} 个词 · 点亮 ${leafCount()} 片金叶</p>
     <div class="album">${chapters.map(theme => image(theme)).join('')}</div>
     <h2>${mistakes.length ? '易错词 · 点一点，再听听' : '暂时没有易错词'}</h2>
     <div class="practiced-words">${mistakes.slice(0, 5).map(w => `<button class="word-chip" data-action="word-audio" data-id="${w.id}">${wordImage(w)}${w.english}${soundIcon}</button>`).join('')}</div>
     <div class="result-actions">
       ${selectErrorWords(available(), progress).length === 3 ? '<button class="button" data-action="errors">再练易错词</button>' : ''}
-      <button class="button primary" data-action="level" data-id="24">再玩第 24 关</button>
+      <button class="button primary" data-action="level" data-id="${lastLevel}">再玩第 ${lastLevel} 关</button>
       <button class="button" data-action="home">跳过，回花园</button>
     </div></main>${footer()}</div>`;
   watchCards();

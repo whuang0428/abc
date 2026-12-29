@@ -268,7 +268,8 @@ for (const correct of [true, false]) {
     assert.equal(saved.progress.stats[missing].starEarned, false);
     assert.equal(saved.progress.stats[missing].needsReview, !correct);
     const reopened = createHarness(undefined, saved.progress);
-    assert.ok(reopened.document.actions.has('recap'));
+    assert.equal(reopened.document.actions.has('recap'), false);
+    assert.match(reopened.document.app.innerHTML, /继续冒险 · 第 25 关/);
     assert.equal(reopened.api.state().progress.stats[missing].attempts, 2);
 
     h.api.audio.finish(); await flush();
@@ -278,9 +279,11 @@ for (const correct of [true, false]) {
       h.document.click('mistake-continue'); await flush();
     }
     assert.equal(h.api.state().view, 'result');
-    assert.ok(h.document.actions.has('recap'));
-    h.document.click('recap');
-    assert.match(h.document.app.innerHTML, /十二座花园都练完啦/);
+    assert.equal(h.document.actions.has('recap'), false);
+    assert.match(h.document.app.innerHTML, /data-id="25">进入下一关/);
+    h.document.click('level', '25'); await flush();
+    assert.equal(h.api.state().view, 'battle');
+    assert.match(h.document.app.innerHTML, /综合复习/);
     assert.equal(loadProgress(h.localStorage, ids).progress.stats[missing].attempts, 2);
   });
 }

@@ -1,4 +1,4 @@
-import { LEGACY_LEVELS, LESSON_SIZE, LEVELS, WORDS } from './content.ts';
+import { LEGACY_COURSE, LESSON_SIZE, LEVELS, WORDS } from './content.ts';
 import type { Level, Word } from './content.ts';
 
 export const STORAGE_KEY = 'word-garden:progress:v2';
@@ -73,7 +73,7 @@ type LegacyProgress = Omit<Progress, 'version' | 'stats' | 'recentAnswered'> & {
 function validBase(value: unknown, ids: Set<string>, version: 1 | 2): value is LegacyProgress | Progress {
   if (!value || typeof value !== 'object') return false;
   const p = value as Partial<LegacyProgress | Progress>;
-  const lastLevel = version === 1 ? 6 : 24;
+  const lastLevel = version === 1 ? 6 : (p.mixedLessons ? LEVELS : LEGACY_COURSE).length;
   if (p.version !== version || !Array.isArray(p.completed) || !p.completed.every(n => Number.isInteger(n) && n >= 1 && n <= lastLevel)) return false;
   if (new Set(p.completed).size !== p.completed.length || p.completed.some(n => n > 1 && !p.completed!.includes(n - 1))) return false;
   if (!Array.isArray(p.seen) || !p.seen.every(id => typeof id === 'string' && ids.has(id))) return false;
@@ -158,12 +158,10 @@ export function eligibleReviewWords(all: Word[], progress: Progress): Word[] {
   return seen.filter(w => (counts.get(w.theme) ?? 0) >= 3);
 }
 
-// Only players who already passed the animal-only second lesson need the
-// old third lesson to avoid missing the first five fruits.
+// After the old animal-only second lesson, the last five new words stay
+// in lesson 24. Even after all words are seen, this course ends at 25.
 export function levelsFor(p: Progress): Level[] {
-  if (p.mixedLessons || p.completed.length < 2 ||
-    (p.completed.length === LEVELS.length && p.seen.length === WORDS.length)) return LEVELS;
-  return LEGACY_LEVELS;
+  return p.mixedLessons || p.completed.length < 2 ? LEVELS : LEGACY_COURSE;
 }
 
 // Read the original snapshot without rewriting it or marking any fruit seen.
@@ -173,7 +171,7 @@ export function carriedReviews(p: Progress): string[] {
 }
 
 export function lessonTargets(pending: NonNullable<Progress['pendingLesson']>): string[] {
-  return pending.targets ?? LEGACY_LEVELS[pending.level - 1].wordIds;
+  return pending.targets ?? LEGACY_COURSE[pending.level - 1].wordIds;
 }
 
 function validTargets(progress: Progress, lesson: Level, targets: string[]): boolean {
@@ -193,7 +191,7 @@ export function validProgress(value: unknown, ids: Set<string>): value is Progre
   const pending = p.pendingLesson;
   if (pending !== undefined) {
     // Validate the saved course before projecting a different lesson for play.
-    const lesson = (p.mixedLessons ? LEVELS : LEGACY_LEVELS)[p.completed.length];
+    const lesson = (p.mixedLessons ? LEVELS : LEGACY_COURSE)[p.completed.length];
     if (!pending || !lesson || pending.level !== lesson.id ||
       (pending.targets !== undefined && !validTargets(p, lesson, pending.targets))) return false;
     const targets = lessonTargets(pending);
@@ -452,7 +450,7 @@ export function recordAssistedCompletion(_progress: Progress, _id: string): void
 }
 
 export function completeLevel(progress: Progress, id: number): void {
-  if (Number.isInteger(id) && id >= 1 && id <= 24 &&
+  if (Number.isInteger(id) && id >= 1 && id <= levelsFor(progress).length &&
     (id === 1 || progress.completed.includes(id - 1)) && !progress.completed.includes(id)) {
     progress.completed.push(id);
     if (progress.pendingLesson?.level === id) delete progress.pendingLesson;

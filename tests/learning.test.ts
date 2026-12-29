@@ -334,7 +334,8 @@ test('only completed old second lessons keep the old fruit sequence', () => {
   assert.deepEqual(targets.slice(5).map(w => w.id), LEGACY_LEVELS[1].wordIds);
   assert.deepEqual(new Set([...p.seen, ...targets.map(w => w.id)]), new Set(WORDS.slice(0, 15).map(w => w.id)));
   p.completed.push(2);
-  assert.equal(levelsFor(p), LEGACY_LEVELS);
+  assert.deepEqual(levelsFor(p).slice(0, 24), LEGACY_LEVELS);
+  assert.deepEqual(levelsFor(p)[24], { ...LEVELS[23], id: 25 });
   assert.deepEqual(levelsFor(p)[2].wordIds, LEVELS[1].wordIds);
 });
 

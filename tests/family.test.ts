@@ -131,6 +131,40 @@ test('restored five-word and ten-word v2 sessions both finish on their original 
   }
 });
 
+test('only the original course accepts a pending or completed lesson 25 in a backup', () => {
+  const p = freshProgress();
+  delete p.mixedLessons;
+  p.completed = LEGACY_LEVELS.map(l => l.id);
+  p.seen = [...ids];
+  const target = profileStorage(device(), 1);
+  loadProgress(target, ids);
+  const restore = () => {
+    const text = exportBackup(p, 2);
+    assert.ok(previewBackup(text, ids, target)?.commit());
+    const restored = loadProgress(target, ids);
+    assert.equal(restored.status, 'ok');
+    assert.deepEqual(restored.progress, p);
+    assert.equal(previewBackup(exportBackup({ ...p, mixedLessons: true }, 2), ids, target), null);
+  };
+  const targets = selectLessonWords(levelsFor(p)[24], WORDS, p).map(w => w.id);
+  for (const [index, id] of targets.entries()) {
+    recordFirstChoice(p, id, false);
+    recordLessonWord(p, 25, id, targets);
+    if (index === 0) {
+      assert.equal(p.pendingLesson?.level, 25);
+      restore();
+      const missing = { level: 25, words: [id] };
+      assert.equal(previewBackup(exportBackup({ ...p, pendingLesson: missing }, 1), ids, target), null);
+    }
+  }
+  assert.equal(p.completed.length, 25);
+  assert.equal(p.pendingLesson, undefined);
+  restore();
+  completeLevel(p, 26);
+  assert.equal(p.completed.length, 25);
+  assert.equal(previewBackup(exportBackup({ ...p, completed: [...p.completed, 26] }, 1), ids, target), null);
+});
+
 test('invalid, oversized, edited, wrong-version and incompatible backups cannot replace existing progress', () => {
   const base = device();
   const target = profileStorage(base, 1);
