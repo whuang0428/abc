@@ -16,6 +16,7 @@ export interface Zombie {
   row: number;
   x: number;
   hp: number;
+  maxHp?: number;
   biteElapsed: number;
   targetId: string | null;
   /** A lethal bite can clear the target before the next draw. */
@@ -131,8 +132,7 @@ function spawnSchedule(options: BattleOptions, random: () => number): Spawn[] {
     }
     for (const row of bag) {
       if (schedule.length === options.totalZombies) break;
-      const at = options.lesson ? 11 + schedule.length * options.spawnInterval / 2
-        : 30 + schedule.length * options.spawnInterval;
+      const at = (options.lesson ? 16 : 30) + schedule.length * options.spawnInterval;
       schedule.push({ at, row });
     }
   }
@@ -200,7 +200,7 @@ export class Battle {
   beginQuestion(): void {
     if (!this.canAsk || this.prompt) return;
     this.prompt = 'listening';
-    this.nextQuestionAt = this.state.elapsed + (this.lesson ? 15 : 8);
+    this.nextQuestionAt = this.state.elapsed + (this.lesson ? 16 : 8);
   }
 
   finishPrompt(): void {
@@ -320,7 +320,8 @@ export class Battle {
     this.advanceCarts(dt);
     if (this.auto) this.tendGarden();
     this.fireReadyShooters();
-    if (state.spawned === state.totalZombies && state.zombies.length === 0 && !state.carts.some(x => x !== null)) {
+    // Only the lesson owner knows how many words are still outstanding.
+    if (!this.lesson && state.spawned === state.totalZombies && state.zombies.length === 0 && !state.carts.some(x => x !== null)) {
       state.phase = 'won';
       state.projectiles = [];
       state.nextWarning = null;
@@ -333,7 +334,7 @@ export class Battle {
     state.suns = state.suns.filter(sun => sun.age + EPSILON < SUN_LIFETIME);
     while (state.elapsed + EPSILON >= this.nextSkySunAt) {
       this.makeSun(this.randomSun() * (COLS - 1), Math.floor(this.randomSun() * state.rows), 'sky');
-      this.nextSkySunAt += this.nextSkySunAt < 7 ? 2 : this.lesson ? 2.7 : 8;
+      this.nextSkySunAt += this.nextSkySunAt < 7 ? 2 : this.lesson ? 5 : 8;
     }
     for (const plant of state.plants) {
       if (plant.kind !== 'sunflower') continue;
@@ -479,9 +480,7 @@ export class Battle {
 
   private advanceZombies(dt: number): void {
     const { state } = this;
-    // Short lessons finish at the fifth word. Three roads need less time for
-    // reinforcement than five, so a breach can reach the cart slightly sooner.
-    const crossingSeconds = this.lesson ? (state.rows === 3 ? 16 : 19) : 90;
+    const crossingSeconds = this.lesson ? 36 : 90;
     const distance = (ENTRY_X - BREACH_X) / crossingSeconds * (state.slow ? 0.75 : 1) * dt;
     let destroyed = false;
     for (const zombie of state.zombies) {
@@ -540,11 +539,15 @@ export class Battle {
     const { state } = this;
     while (state.spawned < state.totalZombies && state.elapsed + EPSILON >= state.spawnSchedule[state.spawned].at) {
       const { row } = state.spawnSchedule[state.spawned++];
-      state.zombies.push({ id: this.nextId('zombie'), row, x: ENTRY_X, hp: 3, biteElapsed: 0, targetId: null });
+      // A single sturdier visitor can reach a cart if its road has only basic fire.
+      const hp = this.lesson && state.spawned === 2 ? 10 : 3;
+      state.zombies.push({ id: this.nextId('zombie'), row, x: ENTRY_X, hp, maxHp: hp, biteElapsed: 0, targetId: null });
     }
     const next = state.spawnSchedule[state.spawned];
     const secondsUntil = next ? Math.max(0, next.at - state.elapsed) : Infinity;
-    state.nextWarning = next && secondsUntil <= 6 + EPSILON ? { row: next.row, secondsUntil } : null;
+    // Show the opening road before the automatic first shooter is planted at 7s.
+    const lead = this.lesson && !state.spawned ? 10 : 6;
+    state.nextWarning = next && secondsUntil <= lead + EPSILON ? { row: next.row, secondsUntil } : null;
   }
 
   private validCell(row: number, col: number): boolean {

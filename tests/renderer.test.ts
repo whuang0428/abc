@@ -6,7 +6,8 @@ import { freshProgress } from '../src/progress.ts';
 
 function pose(sprite: ElementStub): number {
   const last = sprite.classList.contains('zombie') ? 13 : 3;
-  return Math.round(parseFloat(sprite.style.backgroundPositionX) * last / 100);
+  const sheet = sprite.querySelector('.pose')!;
+  return Math.round(parseFloat(sheet.style.backgroundPositionX) * last / 100);
 }
 
 test('unchanged battle state performs no DOM writes or queries after initialization', async () => {
@@ -29,21 +30,42 @@ test('walking updates positions without rewriting static HUD, plants or health b
   assert.equal(document.counts.queries, 0);
 });
 
-test('a full stride uses all eight walking poses and never a bite pose', async () => {
-  const h = createHarness(); await h.prepareBattle(); h.api.begin();
-  const battle = h.api.state().battle!;
-  battle.state.zombies.push({ id: 'walker', row: 1, x: 5, hp: 3, biteElapsed: 0, targetId: null });
-  h.api.drawBattle();
-  const walker = h.document.querySelector('.zombie')!;
-  const frames = new Set<number>();
-  for (let i = 0; i < 40; i++) {
-    battle.update(.05); h.api.drawBattle(); frames.add(pose(walker));
+test('the visible strip cycles all eight walking poses, more slowly with reduced motion', async () => {
+  const changes: number[] = [];
+  for (const reduced of [false, true]) {
+    const h = createHarness();
+    Object.assign(h.window, { matchMedia: (query: string) => ({ matches: reduced && query === '(prefers-reduced-motion: reduce)' }) });
+    await h.prepareBattle(); h.api.begin();
+    const battle = h.api.state().battle!;
+    battle.state.sun = 100;
+    assert.ok(battle.plant('shooter', 0, 1));
+    battle.state.zombies.push({ id: 'walker', row: 1, x: 5, hp: 3, biteElapsed: 0, targetId: null });
+    h.api.drawBattle();
+    const walker = h.document.querySelector('.zombie')!;
+    const frames = [pose(walker)];
+    for (let i = 0; i < 100; i++) {
+      battle.update(.05); h.api.drawBattle();
+      const frame = pose(walker);
+      if (frames.at(-1) !== frame) frames.push(frame);
+    }
+    assert.deepEqual(new Set(frames), new Set([0, 1, 2, 3, 4, 5, 6, 7]));
+    changes.push(frames.length);
+    const paused = [pose(walker), walker.style.left];
+    battle.beginQuestion(); battle.update(15); h.api.drawBattle();
+    assert.deepEqual([pose(walker), walker.style.left], paused);
+    battle.endQuestion(); battle.update(.6); h.api.drawBattle();
+    assert.notEqual(pose(walker), paused[0]);
+    battle.state.zombies[0].hp--;
+    h.api.drawBattle();
+    assert.equal(walker.classList.contains('hit'), !reduced);
   }
-  assert.deepEqual(frames, new Set([0, 1, 2, 3, 4, 5, 6, 7]));
+  assert.ok(changes[1] < changes[0]);
 });
 
-test('jaws close on damage, including the last bite but not a shoveled target', async () => {
-  const h = createHarness(); await h.prepareBattle(); h.api.begin();
+for (const reduced of [false, true]) test(`jaws close on damage through the final bite (reduced motion: ${reduced})`, async () => {
+  const h = createHarness();
+  Object.assign(h.window, { matchMedia: () => ({ matches: reduced }) });
+  await h.prepareBattle(); h.api.begin();
   const battle = h.api.state().battle!, state = battle.state;
   state.sun = 100;
   assert.ok(battle.plant('wall', 0, 1));
@@ -70,6 +92,20 @@ test('jaws close on damage, including the last bite but not a shoveled target', 
   assert.equal(pose(biter), 11);
   at(4.4);
   assert.ok(pose(biter) < 8);
+});
+
+test('only strong enemies have a gold marker and damage is relative to their starting health', async () => {
+  const h = createHarness(); await h.prepareBattle(); h.api.begin();
+  const { state } = h.api.state().battle!;
+  state.zombies = [3, 10].map((maxHp, row) => ({ id: 'walker-' + row, row, x: 5, hp: maxHp, maxHp, biteElapsed: 0, targetId: null }));
+  h.api.drawBattle();
+  const [regular, strong] = h.document.querySelectorAll('.zombie');
+  assert.ok(!regular.classList.contains('strong'));
+  assert.ok(strong.classList.contains('strong'));
+  const bar = strong.querySelector('.health-bar')!.querySelector('i')!;
+  assert.equal(bar.style.width, '100%');
+  state.zombies[1].hp /= 2; h.api.drawBattle();
+  assert.equal(bar.style.width, '50%');
 });
 
 test('one flag persists while sunshine is collected automatically and lanes lock for a question', async () => {

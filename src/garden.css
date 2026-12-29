@@ -296,15 +296,15 @@
 .entity:is(.zombie,.plant) > :is(.pose,img) {
   filter: drop-shadow(0 -1px 0 #fff6bbcf) drop-shadow(0 1px 0 #18351c);
 }
-/* 224 × 192 cells include transparent margins for the scarf and recoil. */
+/* 224 × 192 cells include transparent margins for the scarf and recoil.
+   The battle clock sets the visible frame even with reduced motion enabled. */
 .entity > .pose {
   display: block;
   position: relative;
   height: 100%;
-  aspect-ratio: 7 / 6;
+  width: calc(100% * 7 / 6);
   left: calc(-100% / 12);
   background-repeat: no-repeat;
-  background-position-x: inherit;
 }
 .entity.zombie > .pose {
   background-image: url('/garden/zombie-poses.webp');
@@ -336,10 +336,15 @@
 .health-bar { position: relative; background: #321f11b8; border-radius: 4px; overflow: hidden; margin: 0 auto; box-shadow: 0 0 0 1px #143010ad; }
 .health-bar i { background: #caff57; }
 .zombie .health-bar i { background: #ff8347; }
+.zombie.strong .health-bar {
+  width: 60%;
+  height: 5px;
+  box-shadow: 0 0 0 1px #ffe388, 0 0 0 2px #5d3216;
+}
+.zombie.strong .health-bar i { background: linear-gradient(#fff290, #f9ab21); }
 @media (prefers-reduced-motion: reduce) {
-  .entity.zombie > .pose { background-position-x: 0; }
-  .entity.zombie.biting > .pose { background-position-x: calc(100% * 10 / 13); }
-  .entity.plant.firing > .pose { background-position-x: 0; }
+  .entity.plant.aiming > .pose { transform: none; }
+  .entity.plant.firing::after { display: none; }
 }
 .entity.pea, .demo-pea {
   width: clamp(10px, var(--actor, 128px) * .19, 16px);

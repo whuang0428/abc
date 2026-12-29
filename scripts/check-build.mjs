@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { BATTLE_ART, gardenFile } from '../src/assets.ts';
 import { PHRASES } from '../src/phrases.ts';
 import * as lessons from '../src/lessons.ts';
-import { THEMES, WORDS } from '../src/content.ts';
+import { LESSON_SIZE, LEVELS, THEMES, WORDS } from '../src/content.ts';
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -74,13 +74,21 @@ for (const path of cssFiles) {
 for (const name of ['garden', 'zombie-poses', 'shooter-poses', ...Object.keys(THEMES)]) {
   assert.ok(cssAssets.has(resolve(root, gardenFile(name))), `Missing garden CSS reference: ${name}`);
 }
-// The whole 120-word release stays bounded; a battle only preloads <=8 targets.
-const largestWordAssets = WORDS.map(word => size(word.image) + size(word.audio)).sort((a, b) => b - a).slice(0, 8);
+// A lesson always contains its five fixed words. Include the most expensive
+// possible review companions, and bound standalone review battles separately.
+const wordBytes = w => size(w.image) + size(w.audio);
+const sum = values => values.reduce((a, b) => a + b, 0);
+const largest = (pool, count) => sum(pool.map(wordBytes).sort((a, b) => b - a).slice(0, count));
+const wordBudget = Math.max(largest(WORDS, 8), ...LEVELS.map(level => {
+  const core = w => level.wordIds.includes(w.id);
+  return sum(WORDS.filter(core).map(wordBytes))
+    + largest(WORDS.filter(w => !core(w)), LESSON_SIZE - level.wordIds.length);
+}));
 // The optional ornament still contributes to worst-case traffic on a cold load.
 const battleArt = BATTLE_ART.reduce((total, name) => total + size(gardenFile(name)), 0);
 const largestTheme = Math.max(...Object.keys(THEMES).map(theme => size(gardenFile(theme))));
-const maxBattleTransfer = largestWordAssets.reduce((sum, bytes) => sum + bytes, 0) + size(font)
+const maxBattleTransfer = wordBudget + size(font)
   + battleArt + largestTheme + size('index.html')
   + [...jsFiles, ...cssFiles].reduce((sum, path) => sum + size(path), 0);
-assert.ok(maxBattleTransfer < 1_000_000, `Eight-word battle asset budget exceeded 1 MB: ${maxBattleTransfer}`);
+assert.ok(maxBattleTransfer < 1_000_000, `Battle asset budget exceeded 1 MB: ${maxBattleTransfer}`);
 console.log(JSON.stringify({ offlineBytes, offlineFiles: offlineFiles.length, maxBattleTransferBytes: maxBattleTransfer, battleArt, largestTheme, files: files.length, totalBytes: total, fontBytes: size(font), javascriptGzipBytes, scriptBytes }, null, 2));

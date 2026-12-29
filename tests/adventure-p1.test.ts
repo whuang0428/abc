@@ -45,11 +45,11 @@ test('extra practice freezes on an unanswered question and keeps the chosen spee
   assert.match(h.document.app.innerHTML, /额外练习/);
   const meter = () => h.document.ids.get('wave-label')!.textContent;
   assert.equal(h.document.ids.get('wave-fill')!.style.width, '0%');
-  assert.equal(meter(), '已练 0/5');
+  assert.equal(meter(), '已练 0/10');
   h.document.click('route', 'short');
   assert.equal(meter(), '准备防线');
   h.document.click('route', 'full');
-  assert.equal(meter(), '已练 0/5');
+  assert.equal(meter(), '已练 0/10');
   h.document.click('speed', '1'); h.document.click('route', 'short');
   assert.equal(state().totalZombies, 8);
   assert.equal(meter(), '准备防线');
@@ -97,7 +97,7 @@ test('extra practice on an earlier lesson preserves the current campaign words',
   await answerPractice(h);
   assert.equal(s.phase, 'won');
   assert.equal(s.spawned, 8);
-  assert.match(h.document.app.innerHTML, /本组练到 5 \/ 5/);
+  assert.match(h.document.app.innerHTML, /本组练到 10 \/ 10/);
   assert.equal(h.document.actions.has('practice-level'), false);
   assert.deepEqual(reload(h).progress.completed, p.completed);
   assert.deepEqual(reload(h).progress.pendingLesson, { level: 7, words: [id] });

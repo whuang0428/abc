@@ -53,6 +53,9 @@ export const PRESSURE_LEVELS: Pick<Level, 'rows' | 'totalZombies' | 'spawnInterv
   { rows: 5, totalZombies: 14, spawnInterval: 15 },
 ];
 
+/** The campaign combines each five-word unit with a second set for practice. */
+export const LESSON_SIZE = 10;
+
 export const LEVELS: Level[] = LEVEL_TITLES.map((title, index) => ({
   id: index + 1,
   title,

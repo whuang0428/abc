@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { LEVELS, adventure } from '../src/content.ts';
+import { LESSON_SIZE, LEVELS, adventure } from '../src/content.ts';
 import { battlePolicies, checkBattleSeries } from './simulate.ts';
 
 // Levels 6–24 use the same pressure. Only level 6 offers the side challenge.
@@ -36,6 +36,6 @@ console.log(JSON.stringify({
   level: level.id, seeds: '0-99', stepSeconds: .1, promptSeconds: 1, explanationSeconds: 3,
   policies: battlePolicies.map(p => ({ ...p, responseSeconds: Number.isFinite(p.responseSeconds) ? p.responseSeconds : 'never' })),
   durationTarget: '180–300 modeled wall seconds, short, attentive, both flag strategies and speeds.',
-  caveat: 'Automatic gardening, without a flag or moving it to each warning. Waiting times stop at the unanswered prompt. Full lessons end on the fifth submission. Other modes require defending the garden.',
+  caveat: `Automatic gardening, without a flag or moving it to each warning. Waiting times stop at the unanswered prompt. Full lessons end after ${LESSON_SIZE} submissions. Other modes require defending the garden.`,
   records,
 }, null, 2));

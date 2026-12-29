@@ -176,26 +176,27 @@ test('practice resumes the same word after background, then retries accepted fee
   assert.equal(h.raf.size, 0);
 });
 
-test('zero submissions cannot unlock a lesson until all five missing words are answered', async () => {
+test('zero submissions cannot unlock a lesson until all ten missing words are answered', async () => {
   const initial = seen(30); initial.completed = [1, 2, 3, 4, 5];
   const h = createHarness(undefined, initial);
   await h.prepareBattle(6); h.api.begin();
   h.api.state().battle!.state.phase = 'won'; h.frames(1);
   assert.equal(h.api.state().view, 'result');
-  assert.match(h.document.app.innerHTML, /还差 5 个词/);
+  assert.match(h.document.app.innerHTML, /还差 10 个词/);
   assert.equal(h.api.state().progress.completed.includes(6), false);
   h.document.click('practice-level');
   assert.equal(h.api.state().battle, null);
   const targets = [];
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 10; i++) {
     const q = h.api.state().question!;
     targets.push(q.word.id);
     h.api.audio.finish(); await flush();
     h.document.click('answer', q.word.id); h.api.audio.finish(); await flush();
-    if (i < 4) h.document.click('practice-next');
+    if (i < 9) h.document.click('practice-next');
   }
   assert.equal(h.api.state().view, 'result');
-  assert.deepEqual(targets.sort(), [...LEVELS[5].wordIds].sort());
+  assert.equal(new Set(targets).size, 10);
+  assert.ok(LEVELS[5].wordIds.every(id => targets.includes(id)));
   assert.deepEqual(h.api.state().progress.completed, [1, 2, 3, 4, 5, 6]);
 });
 
@@ -221,13 +222,13 @@ test('the incomplete lesson starts with a missed word, while the last two target
   const h = createHarness();
   await h.startBattle();
   const answered = new Set<string>();
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 9; i++) {
     const id = h.api.state().question!.word.id;
     answered.add(id);
     h.document.click('answer', id); h.api.audio.finish(); await flush();
-    if (i < 3) { h.waitForQuestion(); h.api.audio.finish(); await flush(); }
+    if (i < 8) { h.waitForQuestion(); h.api.audio.finish(); await flush(); }
   }
-  assert.equal(answered.size, 4);
+  assert.equal(answered.size, 9);
   h.api.state().battle!.state.phase = 'won'; h.frames(20);
   assert.match(h.document.app.innerHTML, /还差 1 个词/);
   h.document.click('practice-level');

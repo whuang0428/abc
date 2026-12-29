@@ -7,7 +7,7 @@ import { LEVELS, WORDS } from '../src/content.ts';
 // Full page-controller integration through its click listener. The DOM/audio
 // ports remain controlled stubs: this is not a real tablet or listening test.
 for (const levelId of [1, 2, 3]) {
-  test(`page journey: automatic defense, five answers and a reload at level ${levelId}`, async t => {
+  test(`page journey: automatic defense, ten distinct answers and a reload at level ${levelId}`, async t => {
     const level = LEVELS[levelId - 1];
     const initial = freshProgress();
     initial.tutorialDone = true;
@@ -18,7 +18,7 @@ for (const levelId of [1, 2, 3]) {
     const scenery = `data-garden="${level.theme}"`;
     h.document.click('level', String(levelId)); await flush();
     assert.equal(h.api.state().view, 'learn');
-    for (let index = 0; index < 5; index++) {
+    for (let index = 0; index < (levelId === 1 ? 10 : 5); index++) {
       assert.ok(h.document.app.innerHTML.includes(scenery));
       assert.equal(h.api.state().learnIndex, index);
       assert.equal(h.document.ids.get('learn-next')!.disabled, true);
@@ -40,19 +40,21 @@ for (const levelId of [1, 2, 3]) {
     assert.equal(h.document.querySelectorAll('.lane-choice').length, level.rows);
 
     const encountered = new Set<string>();
-    const mistakeAt = levelId === 3 ? 5 : 1;
-    for (let turn = 1; turn <= 5; turn++) {
+    const mistakeAt = levelId === 3 ? 10 : 1;
+    for (let turn = 1; turn <= 10; turn++) {
       for (let frame = 0; frame < 350 && !h.api.state().audioPlaying; frame++) h.frames(1);
       assert.equal(h.api.state().view, 'battle');
       assert.ok(state.plants.some(p => p.kind === 'shooter'), 'The child can play without collecting sun or planting');
       assert.equal(state.flagRow, flag);
       const q = h.api.state().question!;
       assert.equal(q.answered, false);
-      assert.ok(level.wordIds.includes(q.word.id));
+      assert.ok(h.api.state().progress.seen.includes(q.word.id));
+      assert.ok(q.options.every(w => w.theme === q.word.theme));
+      if (levelId > 1) assert.equal(level.wordIds.includes(q.word.id), turn % 2 === 1);
       assert.ok(!encountered.has(q.word.id));
       assert.equal(q.options.length, 3);
       assert.ok(h.document.app.innerHTML.includes(scenery));
-      assert.equal(h.document.ids.get('wave-label')!.textContent, `已练 ${turn - 1}/5`);
+      assert.equal(h.document.ids.get('wave-label')!.textContent, `已练 ${turn - 1}/10`);
       const frozenAt = state.elapsed;
       h.api.audio.finish(); await flush();
       assert.equal(h.api.state().questionReady, true);
@@ -68,8 +70,9 @@ for (const levelId of [1, 2, 3]) {
       const saved = loadProgress(h.localStorage, new Set(WORDS.map(word => word.id)));
       assert.equal(saved.status, 'ok');
       assert.equal(saved.progress.stats[q.word.id].attempts, 1);
-      assert.equal(saved.progress.completed.includes(levelId), turn === 5, 'The fifth submission persists before feedback ends');
-      if (turn < 5) {
+      assert.equal(saved.progress.completed.includes(levelId), turn === 10, 'The tenth submission persists before feedback ends');
+      if (turn < 10) {
+        assert.equal(saved.progress.pendingLesson?.targets?.length, 10);
         assert.equal(saved.progress.pendingLesson?.level, levelId);
         assert.deepEqual(new Set(saved.progress.pendingLesson?.words), encountered);
       } else {
@@ -93,13 +96,15 @@ for (const levelId of [1, 2, 3]) {
     h.frames(50); await flush();
     assert.equal(h.api.state().view, 'result');
     assert.ok(h.document.app.innerHTML.includes(scenery));
-    assert.match(h.document.app.innerHTML, /本关 5 个词都练完啦/);
+    assert.match(h.document.app.innerHTML, /本关 10 个词都练完啦/);
     assert.ok(state.spawned < level.totalZombies, 'Completing the lesson never waits for every enemy');
-    assert.deepEqual(encountered, new Set(level.wordIds));
+    assert.equal(encountered.size, 10);
+    assert.ok(level.wordIds.every(id => encountered.has(id)));
+    if (levelId <= 2) assert.deepEqual(encountered, new Set(WORDS.slice(0, 10).map(w => w.id)));
     assert.ok(state.ammoSpent > 0, 'A correct answer powers an actual attack');
     assert.ok(Math.abs(h.api.state().progress.seconds - state.elapsed) < 1e-7);
     assert.deepEqual(h.api.state().progress.completed, LEVELS.slice(0, levelId).map(item => item.id));
-    assert.equal(Object.values(h.api.state().progress.stats).reduce((sum, stat) => sum + stat.attempts, 0), 5);
+    assert.equal(Object.values(h.api.state().progress.stats).reduce((sum, stat) => sum + stat.attempts, 0), 10);
     assert.ok(Object.values(h.api.state().progress.stats).every(stat => !stat.starEarned));
     if (levelId === 2) assert.match(h.document.app.innerHTML, /坚果守卫已加入花园/);
     assert.equal(h.raf.size, 0, 'The finished game stops its animation loop');
@@ -119,6 +124,41 @@ for (const levelId of [1, 2, 3]) {
       rescuesUsed: state.rescues.filter(available => !available).length }));
   });
 }
+
+test('review words include earlier mistakes and stay fixed after an interruption', async () => {
+  const p = freshProgress();
+  p.completed = [1, 2];
+  p.seen = WORDS.slice(0, 10).map(w => w.id);
+  recordFirstChoice(p, 'panda', false);
+  const h = createHarness(undefined, p);
+  await h.startBattle(3);
+  const first = h.api.state().question!.word.id;
+  h.document.click('answer', first);
+  const saved = loadProgress(h.localStorage, new Set(WORDS.map(w => w.id))).progress;
+  const planned = saved.pendingLesson!.targets!;
+  assert.deepEqual(planned.slice(0, 5), LEVELS[2].wordIds);
+  assert.ok(planned.slice(5).includes('panda'));
+  assert.ok(planned.slice(5).every(id => p.seen.includes(id)));
+  for (const id of p.seen) if (!planned.includes(id)) recordFirstChoice(saved, id, false);
+
+  const reopened = createHarness(undefined, saved);
+  assert.match(reopened.document.app.innerHTML, /已练 1\/10，继续练 9 个词/);
+  reopened.document.click('level', '3'); await flush();
+  const submitted = new Set([first]);
+  for (let i = 1; i < 10; i++) {
+    assert.equal(reopened.api.state().battle, null);
+    const id = reopened.api.state().question!.word.id;
+    assert.ok(!submitted.has(id));
+    submitted.add(id);
+    reopened.api.audio.finish(); await flush();
+    reopened.document.click('answer', id);
+    reopened.api.audio.finish(); await flush();
+    if (i < 9) reopened.document.click('practice-next');
+  }
+  assert.deepEqual(submitted, new Set(planned));
+  assert.deepEqual(reopened.api.state().progress.completed, [1, 2, 3]);
+  assert.equal(reopened.api.state().progress.pendingLesson, undefined);
+});
 
 for (const correct of [true, false]) {
   test(`a single remaining word resumes without combat and survives a reload during ${correct ? 'correct' : 'wrong'} feedback`, async () => {

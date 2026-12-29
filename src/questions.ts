@@ -1,6 +1,7 @@
-import type { Word } from './content.ts';
+import { LESSON_SIZE, type Level, type Word } from './content.ts';
 import type { Progress } from './progress.ts';
-import { localDay, reviewDue } from './progress.ts';
+import { eligibleReviewWords, localDay, reviewDue } from './progress.ts';
+export { eligibleReviewWords };
 
 export interface Question {
   id: string;
@@ -9,15 +10,6 @@ export interface Question {
   answered: boolean;
   correct: boolean | null;
   selectedId: string | null;
-}
-
-/** A three-choice exercise needs at least three introduced words in its theme. */
-export function eligibleReviewWords(all: Word[], progress: Progress): Word[] {
-  const ids = new Set(progress.seen);
-  const seen = all.filter(w => ids.has(w.id));
-  const counts = new Map<string, number>();
-  for (const word of seen) counts.set(word.theme, (counts.get(word.theme) ?? 0) + 1);
-  return seen.filter(w => (counts.get(w.theme) ?? 0) >= 3);
 }
 
 /** Reserve one place for an unpractised or long-neglected word even during a run of errors. */
@@ -32,6 +24,17 @@ function reviewPool(words: Word[], progress: Progress, limit: number, now: numbe
   if (ranked.length <= limit || limit === 1) return ranked.slice(0, limit);
   const rest = ranked.slice(limit - 1);
   return [...ranked.slice(0, limit - 1), rest.reduce((a, b) => oldest(a, b) <= 0 ? a : b)];
+}
+
+/** Start with the current unit. The opening chapter also works entirely offline. */
+export function selectLessonWords(level: Level, all: Word[], progress: Progress, now = Date.now()): Word[] {
+  const core = all.filter(w => level.wordIds.includes(w.id));
+  const rest = (w: Word) => !level.wordIds.includes(w.id);
+  const count = LESSON_SIZE - core.length;
+  const review = level.id <= 2 ? [] : reviewPool(eligibleReviewWords(all, progress).filter(rest), progress, count, now);
+  // Older profiles may have unlocked levels with a sparse word history.
+  const sameTheme = all.filter(w => w.theme === level.theme && rest(w) && !review.includes(w));
+  return [...core, ...review, ...sameTheme.slice(0, count - review.length)];
 }
 
 export function selectReviewWords(all: Word[], progress: Progress, limit = 5, now = Date.now()): Word[] {
@@ -78,7 +81,7 @@ export class QuestionDeck {
 
   constructor(current: Word[], all: Word[], progress: Progress, random: () => number = Math.random, now = Date.now()) {
     const requested = [...new Map(current.map(word => [word.id, word])).values()];
-    if (requested.length === 0 || requested.length > 5) throw new Error('每局需要 1 至 5 个学习词');
+    if (requested.length === 0 || requested.length > LESSON_SIZE) throw new Error(`每局需要 1 至 ${LESSON_SIZE} 个学习词`);
     this.progress = progress;
     this.random = random;
     const currentIds = new Set(requested.map(w => w.id));
@@ -87,13 +90,17 @@ export class QuestionDeck {
     const eligible = this.available.filter(w => this.available.filter(other => other.theme === w.theme).length >= 3);
     if (requested.some(w => !eligible.some(other => other.id === w.id))) throw new Error('请先学习同一主题的至少三个词');
     this.current = [...requested];
-    const oldWords = reviewPool(eligible.filter(w => !currentIds.has(w.id)), progress,
+    const oldWords = requested.length > 5 ? [] : reviewPool(eligible.filter(w => !currentIds.has(w.id)), progress,
       3 + Math.max(0, 3 - this.current.length), now);
     // A small review selection still needs three distinct targets to space repeats.
     while (this.current.length < 3 && oldWords.length) this.current.push(oldWords.shift()!);
     if (this.current.length < 3) throw new Error('间隔复习需要至少三个已学单词');
     this.previous = oldWords.slice(0, 3);
-    this.coverage = shuffle(requested, random);
+    if (requested.length === LESSON_SIZE) {
+      const half = LESSON_SIZE / 2;
+      const review = shuffle(requested.slice(half), random);
+      this.coverage = shuffle(requested.slice(0, half), random).flatMap((w, i) => [w, review[i]]);
+    } else this.coverage = shuffle(requested, random);
     this.targetWords = [...this.current, ...this.previous];
   }
 
@@ -111,7 +118,8 @@ export class QuestionDeck {
 
   /** Campaign coverage is finite, even when the only missing word was just reviewed. */
   nextMissing(): Question {
-    const word = this.coverage.shift();
+    const next = this.coverage.findIndex(w => !this.progress.recentAnswered.includes(w.id));
+    const [word] = this.coverage.splice(Math.max(0, next), 1);
     if (!word) throw new Error('本关的学习词已全部出题');
     return this.makeQuestion(word);
   }

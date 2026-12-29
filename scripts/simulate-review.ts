@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { LEVELS, WORDS } from '../src/content.ts';
 import type { Word } from '../src/content.ts';
 import { beginChoice, freshProgress, localDay, markSeen, recordFirstChoice, recordLessonWord } from '../src/progress.ts';
-import { QuestionDeck, selectDailyWords, selectReviewWords } from '../src/questions.ts';
+import { QuestionDeck, selectDailyWords, selectLessonWords, selectReviewWords } from '../src/questions.ts';
 
 function stream(state: number) {
   return () => (state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 4294967296;
@@ -27,7 +27,7 @@ function simulate(seed: number, accuracy: number, daily: boolean, campaign: bool
       const correct = result() < accuracy;
       const selected = correct ? id : q.options.find(w => w.id !== id)!.id;
       recordFirstChoice(progress, id, correct, now, selected, attempt);
-      if (level) recordLessonWord(progress, level, id);
+      if (level) recordLessonWord(progress, level, id, words.map(w => w.id));
       const days = dates.get(id)!.add(localDay(now));
       assert.equal(progress.stats[id].daily?.sample?.days, Math.min(3, days.size));
       now += 10_000;
@@ -46,9 +46,11 @@ function simulate(seed: number, accuracy: number, daily: boolean, campaign: bool
       }
       submit(batch, 5, true);
     }
-    for (const word of lesson) markSeen(progress, word.id);
+    const targets = campaign ? selectLessonWords(LEVELS[i], WORDS, progress, now) : lesson;
+    for (const word of targets) markSeen(progress, word.id);
     if (campaign) {
-      submit(lesson, lesson.length, false, i + 1);
+      assert.equal(new Set(targets).size, 10);
+      submit(targets, targets.length, false, i + 1);
       assert.equal(progress.completed.length, i + 1);
       assert.equal(progress.pendingLesson, undefined);
     } else {
@@ -75,8 +77,8 @@ function compare(accuracy: number, daily: boolean, campaign = false) {
 
 for (const accuracy of [1, 0.85, 0.55]) {
   const original = compare(accuracy, false), daily = compare(accuracy, true);
-  const fiveWords = compare(accuracy, true, true);
-  console.log(JSON.stringify({ accuracy, original, daily, fiveWords }));
+  const tenWords = compare(accuracy, true, true);
+  console.log(JSON.stringify({ accuracy, original, daily, tenWords }));
   if (accuracy === 1) {
     assert.ok(daily.two.min >= 90 && daily.three.min >= 45, 'All-correct coverage');
   } else if (accuracy === 0.85) {

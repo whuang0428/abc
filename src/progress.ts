@@ -1,4 +1,5 @@
-import { LEVELS } from './content.ts';
+import { LESSON_SIZE, LEVELS, WORDS } from './content.ts';
+import type { Level, Word } from './content.ts';
 
 export const STORAGE_KEY = 'word-garden:progress:v2';
 export const LEGACY_STORAGE_KEY = 'word-garden:progress:v1';
@@ -43,7 +44,8 @@ export interface WordStat {
 export interface Progress {
   version: 2;
   completed: number[];
-  pendingLesson?: { level: number; words: string[] };
+  /** Older five-word lessons have no snapshot and retain their original targets. */
+  pendingLesson?: { level: number; words: string[]; targets?: string[] };
   seen: string[];
   stats: Record<string, WordStat>;
   seconds: number;
@@ -146,16 +148,34 @@ function validHistory({ history, stats }: Progress): boolean {
   return remaining >= 0 && hits >= 0 && misses >= 0;
 }
 
+/** A three-choice exercise needs at least three introduced words in its theme. */
+export function eligibleReviewWords(all: Word[], progress: Progress): Word[] {
+  const ids = new Set(progress.seen);
+  const seen = all.filter(w => ids.has(w.id));
+  const counts = new Map<string, number>();
+  for (const word of seen) counts.set(word.theme, (counts.get(word.theme) ?? 0) + 1);
+  return seen.filter(w => (counts.get(w.theme) ?? 0) >= 3);
+}
+
+function validTargets(progress: Progress, lesson: Level, targets: string[]): boolean {
+  if (!Array.isArray(targets) || targets.length !== LESSON_SIZE || new Set(targets).size !== LESSON_SIZE ||
+    !lesson.wordIds.every(id => targets.includes(id))) return false;
+  const eligible = eligibleReviewWords(WORDS, progress);
+  return targets.every(id => eligible.some(w => w.id === id && (lesson.id > 2 || w.theme === 'animals')));
+}
+
 export function validProgress(value: unknown, ids: Set<string>): value is Progress {
   if (!validBase(value, ids, 2)) return false;
   const p = value as Progress;
   const pending = p.pendingLesson;
   if (pending !== undefined) {
     const lesson = LEVELS[p.completed.length];
-    if (!pending || !lesson || pending.level !== lesson.id || !Array.isArray(pending.words) ||
-      !pending.words.length || pending.words.length >= lesson.wordIds.length ||
+    if (!pending || !lesson || pending.level !== lesson.id ||
+      (pending.targets !== undefined && !validTargets(p, lesson, pending.targets))) return false;
+    const targets = pending.targets ?? lesson.wordIds;
+    if (!Array.isArray(pending.words) || !pending.words.length || pending.words.length >= targets.length ||
       new Set(pending.words).size !== pending.words.length ||
-      !pending.words.every(id => lesson.wordIds.includes(id) && p.stats[id]?.attempts > 0)) return false;
+      !pending.words.every(id => targets.includes(id) && p.stats[id]?.attempts > 0)) return false;
   }
   if (!validHistory(p) || (p.suggestions !== undefined && typeof p.suggestions !== 'boolean')) return false;
   if (p.leaves !== undefined && (!Array.isArray(p.leaves) || new Set(p.leaves).size !== p.leaves.length ||
@@ -416,11 +436,18 @@ export function completeLevel(progress: Progress, id: number): void {
 }
 
 /** Called after a submitted answer in the current campaign lesson or its makeup. */
-export function recordLessonWord(progress: Progress, level: number, id: string): void {
+export function recordLessonWord(progress: Progress, level: number, id: string, targets?: string[]): void {
   const lesson = LEVELS[progress.completed.length];
-  if (!lesson || lesson.id !== level || !lesson.wordIds.includes(id) || !progress.stats[id]?.attempts) return;
-  const pending = progress.pendingLesson ??= { level, words: [] };
-  if (pending.words.includes(id)) return;
+  if (!lesson || lesson.id !== level || !progress.stats[id]?.attempts) return;
+  let pending = progress.pendingLesson;
+  if (!pending) {
+    if (targets !== undefined && !validTargets(progress, lesson, targets)) return;
+    pending = { level, words: [] };
+    if (targets) pending.targets = [...targets];
+  }
+  const required = pending.targets ?? lesson.wordIds;
+  if (pending.level !== level || !required.includes(id) || pending.words.includes(id)) return;
   pending.words.push(id);
-  if (pending.words.length === lesson.wordIds.length) completeLevel(progress, level);
+  if (pending.words.length === required.length) completeLevel(progress, level);
+  else progress.pendingLesson = pending;
 }

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Battle } from '../src/battle.ts';
 import type { BattleOptions, PlantKind, Zombie } from '../src/battle.ts';
+import { LESSON_SIZE, PRESSURE_LEVELS } from '../src/content.ts';
 
 const options: BattleOptions = { rows: 3, totalZombies: 8, spawnInterval: 20, seed: 123 };
 const zombie = (id: string, row: number, x = 5.4, hp = 3): Zombie => ({ id, row, x, hp, biteElapsed: 0, targetId: null });
@@ -484,6 +485,59 @@ test('malformed configuration and commands fail without corrupting state', () =>
   assert.deepEqual(battle.state, before);
 });
 
+test('lesson arrivals use the full interval and take 36 or 48 seconds to cross an open road', () => {
+  for (const level of PRESSURE_LEVELS) for (const slow of [false, true]) {
+    const battle = new Battle({ ...level, seed: 123, lesson: true, slow });
+    const { state } = battle;
+    const firstRoad = state.spawnSchedule[0].row;
+    state.spawnSchedule.forEach((arrival, i) => assert.equal(arrival.at, 16 + i * level.spawnInterval));
+    battle.start();
+    battle.update(15.9);
+    assert.equal(state.spawned, 0);
+    battle.update(.1);
+    assert.equal(state.zombies[0].hp, 3);
+    battle.update(level.spawnInterval);
+    const strong = state.zombies[1];
+    assert.equal(strong.hp, 10);
+    assert.equal(strong.maxHp, strong.hp);
+    battle.update((slow ? 48 : 36) - level.spawnInterval - .1);
+    assert.equal(state.rescues[firstRoad], true);
+    battle.update(.1);
+    assert.equal(state.rescues[firstRoad], false);
+    assert.notEqual(state.carts[firstRoad], null);
+    battle.update(4);
+    assert.equal(state.zombies[1].hp, 3);
+  }
+});
+
+test('a cleared lesson keeps asking at its active-time cadence until the final submission', () => {
+  const battle = new Battle({ ...options, auto: true, lesson: true, totalZombies: 1 });
+  battle.start();
+  for (let i = 0; i < LESSON_SIZE; i++) {
+    battle.update((i ? 16 : 9) - .1);
+    assert.equal(battle.questionDue, false);
+    battle.update(.1);
+    assert.equal(battle.questionDue, true);
+    if (i) {
+      assert.equal(battle.state.spawned, 1);
+      assert.deepEqual(battle.state.zombies, []);
+    }
+    battle.beginQuestion();
+    battle.finishPrompt();
+    const frozen = battle.state.elapsed;
+    battle.update(45);
+    assert.equal(battle.state.elapsed, frozen);
+    battle.endQuestion();
+    assert.ok(battle.grantAmmo('lesson-' + i));
+    assert.equal(battle.state.phase, 'playing');
+  }
+  battle.finishLesson();
+  battle.update(.05);
+  assert.equal(battle.state.phase, 'won');
+  assert.equal(battle.state.ammoSpent, 1);
+  assert.equal(battle.state.ammo, LESSON_SIZE - 1);
+});
+
 test('auto collects sunlight, selects the visible threat, and unlocks the first question without a click', () => {
   const battle = new Battle({ ...options, auto: true, lesson: true });
   const { state } = battle;
@@ -509,7 +563,9 @@ test('auto collects sunlight, selects the visible threat, and unlocks the first 
   battle.update(120);
   assert.equal(state.flagRow, 1);
   battle.endQuestion();
-  battle.update(3.5);
+  battle.update(3);
+  assert.equal(state.sun, 25);
+  battle.update(5);
   assert.ok(state.plants.some(p => p.row === 1 && p.kind === 'sunflower'));
   assert.equal(battle.selectRow(2), true);
   assert.equal(state.flagRow, 2);
@@ -558,7 +614,7 @@ test('lesson closing lets a moving cart finish, does not spawn the next arrival,
   battle.start();
   state.sun = 100;
   battle.plant('shooter', 1, 1);
-  battle.update(10.5);
+  battle.update(15.5);
   state.zombies.push(zombie('breach', 0, -.499), zombie('survivor', 0, 5), zombie('other', 2, 5));
   battle.update(.05);
   assert.equal(battle.questionDue, false);

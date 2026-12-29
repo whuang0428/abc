@@ -5,7 +5,7 @@ import {
   beginChoice, completeLevel, freshProgress, LEGACY_STORAGE_KEY, loadProgress,
   recordFirstChoice, recordLessonWord, saveProgress, STORAGE_KEY,
 } from '../src/progress.ts';
-import { WORDS } from '../src/content.ts';
+import { LESSON_SIZE, WORDS } from '../src/content.ts';
 
 const ids = new Set(WORDS.map(w => w.id));
 function device() {
@@ -103,6 +103,33 @@ test('pending campaign words survive a backup and remain isolated from other pro
   assert.deepEqual(loadProgress(second, ids).progress.pendingLesson?.words, ['cat', 'dog']);
 });
 
+test('restored five-word and ten-word v2 sessions both finish on their original final word', () => {
+  const targets = WORDS.slice(0, LESSON_SIZE).map(w => w.id);
+  for (const size of [5, LESSON_SIZE]) {
+    const p = freshProgress();
+    p.seen = [...targets];
+    const words = targets.slice(0, size - 1);
+    for (const id of words) recordFirstChoice(p, id, true);
+    p.pendingLesson = size === 5 ? { level: 1, words } : { level: 1, words, targets };
+    const target = profileStorage(device(), 2);
+    loadProgress(target, ids);
+    const backup = exportBackup(p, 1);
+    const preview = previewBackup(backup, ids, target);
+    assert.ok(preview?.commit());
+    const restored = loadProgress(target, ids).progress;
+    assert.deepEqual(restored.pendingLesson, p.pendingLesson);
+    assert.equal(exportBackup(restored, 1), backup);
+    const last = targets[size - 1];
+    recordFirstChoice(restored, last, false);
+    recordLessonWord(restored, 1, last, targets);
+    assert.ok(saveProgress(target, restored));
+    const reloaded = loadProgress(target, ids).progress;
+    assert.deepEqual(reloaded.completed, [1]);
+    assert.equal(reloaded.pendingLesson, undefined);
+    assert.ok(reloaded.stats[last].needsReview);
+  }
+});
+
 test('invalid, oversized, edited, wrong-version and incompatible backups cannot replace existing progress', () => {
   const base = device();
   const target = profileStorage(base, 1);
@@ -116,6 +143,7 @@ test('invalid, oversized, edited, wrong-version and incompatible backups cannot 
     backup.replace('"seconds":0', '"seconds":1'), backup.replace('"checksum":', '"unknown":'),
     exportBackup({ ...sample(), seen: ['bad-word'] }, 2), exportBackup({ ...sample(), completed: [3] }, 1),
     exportBackup({ ...sample(), pendingLesson: { level: 1, words: ['cat'] } }, 1),
+    exportBackup({ ...sample(), pendingLesson: { level: 2, words: ['cat'], targets: Array(LESSON_SIZE).fill('cat') } }, 1),
     exportBackup({ ...sample(), phrases: { correct: 2, attempts: 1 } }, 1),
     exportBackup({ ...sample(), history: [[1, 0, 1, 0, 0]] }, 1),
   ]) {

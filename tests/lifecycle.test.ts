@@ -62,21 +62,29 @@ test('feedback playback failure actually retries audio when the answer is alread
   assert.equal(api.state().progress.stats[word].attempts, 1);
 });
 
-test('backgrounding a battlefield victory waits for feedback and leaves unanswered words for makeup', async () => {
-  const { api, document, frames, startBattle } = createHarness();
+test('clearing the battlefield does not end learning and backgrounding preserves final feedback', async () => {
+  const { api, document, frames, startBattle, waitForQuestion } = createHarness();
   await startBattle();
-  // End-of-battle fixture; full spawn/economy journeys are exercised separately.
   const state = api.state().battle!.state;
   state.spawned = state.totalZombies;
   state.zombies = [{ id: 'last-zombie', row: state.plants[0].row, x: 2, hp: 1, biteElapsed: 0, targetId: null }];
+  for (let i = 0; i < 9; i++) {
+    const answer = api.answer(api.state().question!.word.id);
+    api.audio.finish(); await answer;
+    waitForQuestion();
+    assert.equal(state.zombies.length, 0);
+    assert.equal(state.phase, 'playing');
+    assert.equal(api.state().progress.completed.length, 0);
+    api.audio.finish(); await flush();
+  }
   const answering = api.answer(api.state().question!.word.id);
   frames(20);
-  assert.equal(api.state().battle!.state.phase, 'won');
+  assert.equal(state.phase, 'won');
   assert.equal(api.state().view, 'battle', 'Victory must wait for the last pronunciation');
   document.visibility(true); await answering;
   frames(40);
   assert.equal(api.state().view, 'battle', 'Hidden-page cancellation is not completed feedback');
-  assert.equal(api.state().progress.completed.length, 0);
+  assert.deepEqual(api.state().progress.completed, [1]);
   document.visibility(false);
   const resuming = api.resume(); await flush();
   frames(20);
@@ -84,9 +92,8 @@ test('backgrounding a battlefield victory waits for feedback and leaves unanswer
   api.audio.finish(); await resuming;
   frames(20);
   assert.equal(api.state().view, 'result');
-  assert.equal(state.shots, 1);
-  assert.equal(api.state().progress.completed.length, 0);
-  assert.equal(api.state().progress.pendingLesson?.words.length, 1);
+  assert.equal(state.shots, 10);
+  assert.equal(api.state().progress.pendingLesson, undefined);
 });
 
 test('sound preference updates the learning-page button and saved value immediately', async () => {
@@ -234,9 +241,9 @@ test('battle pictures must finish loading before Begin, including recovery after
   const h = createHarness();
   await h.api.openLevel(1);
   let rejectImages!: (error: Error) => void;
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 10; i++) {
     h.api.audio.finish(); await flush();
-    if (i === 4) h.images.gate = new Promise((_resolve, reject) => { rejectImages = reject; });
+    if (i === 9) h.images.gate = new Promise((_resolve, reject) => { rejectImages = reject; });
     h.document.click('learn-next'); await flush();
   }
   h.api.begin();
@@ -405,7 +412,7 @@ test('new questions wait for both picture and sound and ignore projectiles alrea
   const h = createHarness(); await h.startBattle();
   const q = h.api.state().question!;
   const answer = h.api.answer(q.word.id); h.api.audio.finish(); await answer;
-  h.frames(149);
+  h.frames(159);
   let resolvePicture!: () => void;
   h.images.gate = new Promise(resolve => { resolvePicture = resolve; });
   h.api.state().battle!.state.projectiles.push({ id: 'in-flight', row: 1, x: 0 });
@@ -468,7 +475,7 @@ test('a reserve of unused attacks never blocks the next lesson word or its score
   h.api.audio.finish(); await next;
 });
 
-test('later lessons preload only five current and at most three old words and render all five roads', async () => {
+test('later lessons preload five unit words and five review words and render all five roads', async () => {
   const initial = freshProgress(); initial.tutorialDone = true;
   initial.completed = LEVELS.slice(0, 23).map(level => level.id); initial.seen = WORDS.map(word => word.id);
   const h = createHarness(undefined, initial); await h.prepareBattle(24);
@@ -477,7 +484,7 @@ test('later lessons preload only five current and at most three old words and re
   assert.equal(h.document.querySelectorAll('.rescue').length, 5);
   assert.ok(h.document.ids.get('battle-board')!.attributes.style.includes('--rows:5'));
   assert.equal(h.api.audio.prepared.length, 1);
-  assert.equal(h.api.audio.prepared[0].length, 8);
+  assert.equal(h.api.audio.prepared[0].length, 10);
   assert.ok(LEVELS[23].wordIds.every(id => h.api.audio.prepared[0].includes(id)));
   const expected = WORDS.filter(word => h.api.audio.prepared[0].includes(word.id)).map(word => './' + word.image);
   expected.push(...BATTLE_ART.map(name => './' + gardenFile(name)));

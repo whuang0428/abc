@@ -19,9 +19,7 @@ for (const formation of ['auto', 'flag'] as const) {
       if (policy.name === 'deliberate') assert.deepEqual(outcomes, baseline);
       if (policy.name === 'all-wrong') {
         assert.ok(games.every(g => g.ammoSpent === 0 && g.correct === 0));
-        if (!slow && (index === 0 || index === PRESSURE_LEVELS.length - 1)) {
-          assert.ok(games.every(g => g.rescuesUsed > 0), 'An exposed lane never reached its emergency cart');
-        }
+        assert.ok(games.every(g => g.rescuesUsed > 0), 'An exposed lane never reached its emergency cart');
       }
       records.push({ formation, tier: index + 1, slow, policy: policy.name, ...summary });
     }

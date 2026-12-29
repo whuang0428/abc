@@ -8,7 +8,7 @@ type Harness = ReturnType<typeof createHarness>;
 const step = (h: Harness) => h.document.querySelector('.play-shell')!.dataset.guide;
 const pressed = (h: Harness) => h.document.querySelectorAll('.speed-option').filter(b => b.getAttribute('aria-pressed') === 'true').map(b => b.dataset.id);
 
-async function finishLesson(h: Harness, count = 5): Promise<void> {
+async function finishLesson(h: Harness, count = 10): Promise<void> {
   for (let i = 0; i < count; i++) {
     h.api.audio.finish(); await flush();
     h.document.click('learn-next'); await flush();
@@ -59,7 +59,7 @@ test('stored energy powers the first real volley even without a manual selection
   h.frames(8);
   assert.equal(s.ammoSpent, 0);
   assert.equal(h.document.ids.get('ammo-count')!.classList.contains('lit'), false);
-  h.frames(16);
+  for (let i = 0; i < 100 && !s.ammoSpent; i++) h.frames(1);
   assert.equal(s.ammoSpent, 1);
   assert.ok(s.projectiles.some(p => p.boosted));
   assert.equal(s.flagRow, null);
@@ -127,7 +127,7 @@ test('lesson speed survives a failed preload, ready selection reaches the battle
   const initial = freshProgress(); initial.completed = [1];
   const h = createHarness(undefined, initial);
   await h.api.openLevel(1);
-  await finishLesson(h, 4);
+  await finishLesson(h, 9);
   assert.deepEqual(pressed(h), ['0']);
   h.document.click('speed', '1');
   assert.deepEqual(pressed(h), ['1']);

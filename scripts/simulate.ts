@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 import { Battle } from '../src/battle.ts';
 import type { BattleOptions } from '../src/battle.ts';
-import { PRESSURE_LEVELS } from '../src/content.ts';
+import { LESSON_SIZE, PRESSURE_LEVELS } from '../src/content.ts';
 
 export { PRESSURE_LEVELS };
 
@@ -86,7 +86,7 @@ export function simulatePlay(options: PlayOptions): PlayResult {
         battle.setPaused(false);
       }
       options.onAnswer?.(correct, pending.id, battle);
-      if (options.lesson && answers === 5) battle.finishLesson();
+      if (options.lesson && answers === LESSON_SIZE) battle.finishLesson();
       pending = null;
     }
     const before = battle.state.elapsed;
@@ -148,9 +148,11 @@ export function checkBattleSeries(config: BattleOptions, policy: typeof battlePo
       assert.ok(game.outcome === 'won' || game.outcome === 'lost', 'Simulation did not finish');
       assert.ok(game.ammoSpent <= game.correct);
       if (config.lesson) {
-        assert.equal(game.answers, 5, 'All five lesson questions must be reachable');
+        assert.equal(game.answers, LESSON_SIZE, 'All lesson questions must be reachable');
         assert.equal(game.outcome, 'won', 'Lesson completes regardless of accuracy');
-        assert.ok(game.activeSeconds >= 69 && game.activeSeconds < 90, 'Unexpected five-word lesson duration');
+        const lastQuestion = 9 + (LESSON_SIZE - 1) * 16;
+        assert.ok(game.activeSeconds >= lastQuestion && game.activeSeconds < lastQuestion + 5,
+          'Only an in-flight burst or an active rescue may delay the final question and closing');
       }
     }
     return game;

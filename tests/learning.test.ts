@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  freshProgress, recordFirstChoice, recordLessonWord, recordAssistedCompletion, completeLevel,
+  freshProgress, markSeen, recordFirstChoice, recordLessonWord, recordAssistedCompletion, completeLevel,
   loadProgress, saveProgress, validProgress, STORAGE_KEY, LEGACY_STORAGE_KEY,
   growthStage, studySummary, localDay,
 } from '../src/progress.ts';
 import { QuestionDeck, eligibleReviewWords, selectReviewWords } from '../src/questions.ts';
-import { WORDS, LEVELS, THEMES } from '../src/content.ts';
+import { WORDS, LEVELS, LESSON_SIZE, THEMES } from '../src/content.ts';
 import { existsSync, readFileSync } from 'node:fs';
 
 const ids = new Set(WORDS.map(w => w.id));
@@ -157,7 +157,9 @@ test('partial teaching excludes unanswerable old themes and invalid decks fail b
   assert.equal(eligibleReviewWords(WORDS, p).length, 0);
   assert.throws(() => new QuestionDeck([WORDS[0]], WORDS, p));
   assert.throws(() => new QuestionDeck([], WORDS, p));
-  assert.throws(() => new QuestionDeck(WORDS.slice(0, 6), WORDS, p));
+  p.seen = WORDS.slice(0, 15).map(w => w.id);
+  assert.equal(new QuestionDeck(WORDS.slice(0, LESSON_SIZE), WORDS, p).targetWords.length, LESSON_SIZE);
+  assert.throws(() => new QuestionDeck(WORDS.slice(0, LESSON_SIZE + 1), WORDS, p));
   p.seen = ['cat', 'dog', 'rabbit', 'fish', 'duck', 'apple'];
   assert.deepEqual(eligibleReviewWords(WORDS, p).map(w => w.id), p.seen.slice(0, 5));
   const deck = new QuestionDeck(WORDS.slice(0, 5), WORDS, p);
@@ -227,7 +229,7 @@ test('V2 does not increase assisted statistics and level rewards are sequential 
   assert.ok(validProgress(p, ids));
 });
 
-test('only distinct submitted campaign targets clear each lesson, even with every answer wrong', () => {
+test('ten distinct submissions clear each lesson across reloads, even with every answer wrong', () => {
   const storage = memoryStorage();
   let p = freshProgress();
   recordLessonWord(p, 1, 'cat');
@@ -236,23 +238,73 @@ test('only distinct submitted campaign targets clear each lesson, even with ever
   recordLessonWord(p, 2, 'cow');
   assert.equal(p.pendingLesson, undefined);
   for (const lesson of LEVELS) {
-    for (const [index, id] of lesson.wordIds.entries()) {
+    const targets = [...lesson.wordIds, ...LEVELS[lesson.id === 1 ? 1 : lesson.id - 2].wordIds];
+    for (const id of targets) markSeen(p, id);
+    assert.equal(targets.length, LESSON_SIZE);
+    for (const [index, id] of targets.entries()) {
       recordFirstChoice(p, id, false);
-      recordLessonWord(p, lesson.id, id);
+      recordLessonWord(p, lesson.id, id, index === 0 ? targets : undefined);
       recordLessonWord(p, lesson.id, id);
       assert.ok(saveProgress(storage, p));
       const loaded = loadProgress(storage, ids);
       assert.equal(loaded.status, 'ok');
       p = loaded.progress;
-      assert.equal(p.completed.length, index === 4 ? lesson.id : lesson.id - 1);
-      assert.deepEqual(p.pendingLesson, index === 4 ? undefined : {
-        level: lesson.id, words: lesson.wordIds.slice(0, index + 1),
+      const done = index === targets.length - 1;
+      assert.equal(p.completed.length, done ? lesson.id : lesson.id - 1);
+      assert.deepEqual(p.pendingLesson, done ? undefined : {
+        level: lesson.id, targets, words: targets.slice(0, index + 1),
       });
       assert.equal(p.stats[id].needsReview, true);
       assert.equal(p.stats[id].starEarned, false);
     }
   }
   assert.deepEqual(p.completed, LEVELS.map(l => l.id));
+});
+
+test('a saved target list survives caller changes, old level replays and a different review selection', () => {
+  const p = freshProgress();
+  p.completed = [1, 2];
+  p.seen = WORDS.slice(0, 15).map(w => w.id);
+  const targets = [...LEVELS[2].wordIds, ...LEVELS[0].wordIds];
+  const original = [...targets];
+  recordFirstChoice(p, 'cat', false);
+  recordLessonWord(p, 3, 'cat', targets);
+  targets.splice(5, 5, ...LEVELS[1].wordIds);
+  recordFirstChoice(p, 'cow', true);
+  recordLessonWord(p, 2, 'cow', p.seen.slice(0, 10));
+  recordLessonWord(p, 3, 'cow', targets);
+  recordFirstChoice(p, 'dog', true);
+  recordLessonWord(p, 3, 'dog', targets);
+  assert.deepEqual(p.pendingLesson, { level: 3, targets: original, words: ['cat', 'dog'] });
+  assert.ok(validProgress(p, ids));
+});
+
+test('invalid campaign snapshots cannot start a lesson or pass storage validation', () => {
+  const p = freshProgress();
+  p.seen = WORDS.slice(0, 16).map(w => w.id);
+  recordFirstChoice(p, 'cat', true);
+  function reject(level: number, targets: string[]) {
+    recordLessonWord(p, level, 'cat', targets);
+    assert.equal(p.pendingLesson, undefined);
+    assert.equal(validProgress({ ...p, pendingLesson: { level, words: ['cat'], targets } }, ids), false);
+  }
+  reject(1, [...LEVELS[0].wordIds, ...LEVELS[2].wordIds]);
+  p.completed = [1];
+  reject(2, ['cat', ...p.seen.slice(5, 14)]);
+  p.completed = [1, 2];
+  const valid = [...LEVELS[2].wordIds, ...LEVELS[0].wordIds];
+  reject(3, valid.slice(0, 9));
+  reject(3, [...valid, 'cow']);
+  reject(3, [...valid.slice(0, 9), 'cat']);
+  reject(3, [...LEVELS[0].wordIds, ...LEVELS[1].wordIds]);
+  reject(3, [...valid.slice(0, 9), 'mystery']);
+  reject(3, [...valid.slice(0, 9), 'lemon']);
+  markSeen(p, 'red');
+  reject(3, [...valid.slice(0, 9), 'red']);
+  markSeen(p, 'green'); markSeen(p, 'blue');
+  recordLessonWord(p, 3, 'cat', [...valid.slice(0, 9), 'red']);
+  assert.ok(p.pendingLesson);
+  assert.ok(validProgress(p, ids));
 });
 
 test('invalid pending lessons cannot fabricate progress or overwrite the saved record', () => {

@@ -7,13 +7,13 @@ import './family.css';
 import { profileStorage } from './family.ts';
 import { chooseBackup, download, prepareOffline, template } from './settings.ts';
 import { PHRASES, PhraseDeck } from './phrases.ts';
-import { WORDS, LEVELS, THEMES, adventure } from './content.ts';
+import { WORDS, LEVELS, LESSON_SIZE, THEMES, adventure } from './content.ts';
 import type { Word, Level } from './content.ts';
 import type { Battle } from './battle.ts';
 import { AudioBus } from './audio.ts';
 import type { BattleRenderer } from './renderer.ts';
 import { BATTLE_ART, gardenFile, preloadImages } from './assets.ts';
-import { QuestionDeck, selectReviewWords, eligibleReviewWords, selectDailyWords, selectErrorWords } from './questions.ts';
+import { QuestionDeck, selectLessonWords, selectReviewWords, eligibleReviewWords, selectDailyWords, selectErrorWords } from './questions.ts';
 import type { Question } from './questions.ts';
 import { freshProgress, loadProgress, saveProgress, markSeen, recordFirstChoice, recordLessonWord, growthStage, studySummary, trendSummary, beginChoice, markExposure, firstChoiceSummary } from './progress.ts';
 import type { Progress, PracticeMode } from './progress.ts';
@@ -47,6 +47,7 @@ type View = 'family' | 'home' | 'learn' | 'battle' | 'practice' | 'collection' |
 let view: View = 'home';
 let currentLevel: Level = LEVELS[0];
 let currentWords: Word[] = [];
+let lessonWords: Word[] = [];
 let learnIndex = 0;
 let learnReady = false;
 let battle: Battle | null = null;
@@ -224,8 +225,9 @@ function home(): void {
   const animalDone = animals && progress.completed.includes(2);
   const practiceSize = Math.min(5, eligibleReviewWords(available(), progress).length);
   const pending = progress.pendingLesson;
+  const goal = pending ? (pending.targets ?? LEVELS[pending.level - 1].wordIds).length : LESSON_SIZE;
   const destination = pending && !animalDone
-    ? `<button class="button primary large" data-action="level" data-id="${pending.level}">第 ${pending.level} 关 · 已练 ${pending.words.length}/5，继续练 ${5 - pending.words.length} 个词</button>`
+    ? `<button class="button primary large" data-action="level" data-id="${pending.level}">第 ${pending.level} 关 · 已练 ${pending.words.length}/${goal}，继续练 ${goal - pending.words.length} 个词</button>`
     : animalDone ? '<button class="button primary large" data-action="level" data-id="1">再玩动物伙伴</button>' : next ? `<button class="button primary large" data-action="level" data-id="${next.id}">${image('seed')} ${progress.completed.length ? '继续冒险 · 第 ' + next.id + ' 关' : '开始守护'}</button>`
     : `<button class="button primary large" data-action="recap">${image('trophy')}花园回顾</button>`;
   const practice = practiceSize ? `<section class="practice-picker" aria-label="轻松练">
@@ -239,7 +241,7 @@ function home(): void {
       <div class="hero-copy">
         <span class="eyebrow">森林守护战</span>
         <h1>单词花园</h1>
-        <p>听单词，选答案。练完 5 个词就过关！</p>
+        <p>听单词，选答案。练完 ${goal} 个词就过关！</p>
         <div class="hero-actions">${destination}</div>
       </div>
       <div class="hero-scene" aria-hidden="true">
@@ -260,16 +262,22 @@ async function openLevel(id: number, review = false, slow = false, mode: typeof 
   currentLevel = LEVELS.find(l => l.id === id) ?? LEVELS[0];
   reviewMode = review; slowMode = slow; runMode = mode;
   practiceMode = 'mixed';
-  currentWords = review ? selectReviewWords(available(), progress) : currentLevel.wordIds.map(id => byId.get(id)!);
-  if (currentWords.length < 3) { parent(); toast('先在一个主题里认识至少三个词，再来复习吧'); return; }
   session = newSession();
   learnIndex = 0;
-  if (review) return prepareBattle();
+  if (review) {
+    currentWords = selectReviewWords(available(), progress);
+    if (currentWords.length < 3) { parent(); toast('先在一个主题里认识至少三个词，再来复习吧'); return; }
+    return prepareBattle();
+  }
   const pending = progress.pendingLesson;
   if (mode === 'full' && pending?.level === id) {
-    currentWords = currentWords.filter(word => !pending.words.includes(word.id));
+    lessonWords = (pending.targets ?? currentLevel.wordIds).map(key => byId.get(key)!);
+    currentWords = lessonWords.filter(word => !pending.words.includes(word.id));
     return startPractice('mixed', 'lesson');
   }
+  lessonWords = selectLessonWords(currentLevel, available(), progress);
+  // Introduce the whole first chapter. Later, only preview the unit and any unseen words.
+  currentWords = lessonWords.filter(w => id === 1 || currentLevel.wordIds.includes(w.id) || !progress.seen.includes(w.id));
   view = 'learn'; renderLearn();
 }
 
@@ -284,7 +292,7 @@ function renderLearn(): void {
   expose([word.id]);
   learnReady = false;
   const currentToken = ++token;
-  app.innerHTML = `<div class="site-wrap journey" ${scenery()}>${header(true)}<main class="learn-main"><div class="learn-heading"><span class="eyebrow">${currentLevel.title}</span><h1>认识本关单词</h1><p>学习时没有僵尸，可以慢慢听</p></div><div class="learn-card theme-${word.theme}"><div class="learn-picture">${wordImage(word, '', word.chinese)}<span class="word-number">${String(learnIndex + 1).padStart(2, '0')} / 05</span></div><div class="learn-copy"><span class="eyebrow">${themeNames[word.theme]}</span><h2>${word.english}</h2><p class="ipa">${word.ipa}</p><p class="translation">${word.chinese}</p><button class="button listen" data-action="learn-audio">${soundIcon} 再听一遍</button><span class="audio-status" id="learn-status">正在准备声音…</span></div></div><div class="learn-navigation">
+  app.innerHTML = `<div class="site-wrap journey" ${scenery()}>${header(true)}<main class="learn-main"><div class="learn-heading"><span class="eyebrow">${currentLevel.title}</span><h1>${currentLevel.id === 2 && lessonWords.every(w => progress.seen.includes(w.id)) ? '复习动物单词' : '认识本关单词'}</h1><p>${currentWords.length === LESSON_SIZE ? '学习时没有僵尸，可以慢慢听' : `本关 ${currentWords.length} 个词，再穿插 ${LESSON_SIZE - currentWords.length} 个复习词`}</p></div><div class="learn-card theme-${word.theme}"><div class="learn-picture">${wordImage(word, '', word.chinese)}<span class="word-number">${String(learnIndex + 1).padStart(2, '0')} / ${String(currentWords.length).padStart(2, '0')}</span></div><div class="learn-copy"><span class="eyebrow">${themeNames[word.theme]}</span><h2>${word.english}</h2><p class="ipa">${word.ipa}</p><p class="translation">${word.chinese}</p><button class="button listen" data-action="learn-audio">${soundIcon} 再听一遍</button><span class="audio-status" id="learn-status">正在准备声音…</span></div></div><div class="learn-navigation">
     ${learnIndex === currentWords.length - 1 ? speedChoices() : `<div class="learning-dots">${currentWords.map((_, i) => `<span class="${i === learnIndex ? 'current' : i < learnIndex ? 'done' : ''}"></span>`).join('')}</div>`}
     <button class="button primary" data-action="learn-next" disabled id="learn-next">${learnIndex === currentWords.length - 1 ? '去守护花园' : '认识下一个'}</button></div></main>${footer()}</div>`;
   void Promise.all([preloadImages([picture(word)]), audio.say(word)]).then(([, completed]) => {
@@ -323,6 +331,7 @@ async function prepareBattle(): Promise<void> {
     return;
   }
   if (token !== loadToken || view !== 'battle') return;
+  if (!reviewMode) currentWords = lessonWords;
   if (outsidePack(currentWords)) return;
   createBattle();
   deck = new QuestionDeck(currentWords, available(), progress);
@@ -348,7 +357,7 @@ async function prepareBattle(): Promise<void> {
 function routePicker(): string {
   if (currentLevel.id < 6) return '';
   const modes = [
-    ['full', '完整关卡', '练完 5 个词就过关'],
+    ['full', '完整关卡', `练完 ${LESSON_SIZE} 个词就过关`],
     ['short', '额外练习', '8 位来客 · 多练几次'],
     ['special', '第 3 路挑战', '优先守住第 3 路'],
   ];
@@ -379,7 +388,7 @@ function renderBattle(): void {
     `<span class="rescue" data-row="${row}" style="top:${(row + .5) / b.state.rows * 100}%" title="第 ${row + 1} 路还有一次救援"><i></i>${image('mower')}</span>`);
   app.innerHTML = `<main class="play-shell" ${scenery()}><header class="play-header">
     <button class="play-logo" data-action="pause">${image('sunflower')}<span>${reviewMode ? '温习小花园' : currentLevel.title}<small id="speed-label">${slowMode ? '慢一点模式' : 'WORD GARDEN'}</small></span></button>
-    <div class="wave-meter"><span id="wave-label">已练 0/5</span><div><i id="wave-fill"></i></div></div>
+    <div class="wave-meter"><span id="wave-label">已练 0/${currentWords.length}</span><div><i id="wave-fill"></i></div></div>
     <div class="ammo-counter"><span>强化连射</span><strong id="ammo-count">0</strong></div>
     <div class="sun-counter">${image('sun')}<strong id="sun-count">0</strong></div>
     <button class="icon-button guide-button" data-action="guide">${guiding ? '跳过' : '帮助'}</button><button class="icon-button pause-button" data-action="pause" aria-label="暂停游戏">Ⅱ</button></header>
@@ -418,8 +427,8 @@ function setGuide(show: boolean): void {
 function showLessonCount(): void {
   if (!campaign()) return;
   const n = session.words.size;
-  document.querySelector('#wave-label')!.textContent = `已练 ${n}/5`;
-  document.querySelector<HTMLElement>('#wave-fill')!.style.width = `${n * 20}%`;
+  document.querySelector('#wave-label')!.textContent = `已练 ${n}/${currentWords.length}`;
+  document.querySelector<HTMLElement>('#wave-fill')!.style.width = `${100 * n / currentWords.length}%`;
 }
 
 function drawBattle(): void {
@@ -459,7 +468,7 @@ function renderWaiting(): void {
   const panel = document.querySelector('#question-panel');
   if (!panel) return;
   panel.className = 'question-panel';
-  panel.innerHTML = `<div class="ready-illustration">${image('shooter')}</div><div class="ready-copy"><h2>${campaign() ? '练完 5 个词就过关' : '一起守护花园'}</h2><p>伙伴自动种植，听到单词后选答案。</p></div>`;
+  panel.innerHTML = `<div class="ready-illustration">${image('shooter')}</div><div class="ready-copy"><h2>${campaign() ? `练完 ${currentWords.length} 个词就过关` : '一起守护花园'}</h2><p>伙伴自动种植，听到单词后选答案。</p></div>`;
 }
 
 function missedGroup(): Word[] {
@@ -546,7 +555,7 @@ function renderQuestion(): void {
   const q = question; if (!q) return;
   const panel = document.querySelector('#question-panel'); if (!panel) return;
   const practice = view === 'practice';
-  const prompt = q.answered ? q.correct ? practice || campaign() && session.words.size === 5 ? '✓ 选对啦！' : '✓ 选对啦！强化连射 +1' : '再听听这个词'
+  const prompt = q.answered ? q.correct ? practice || campaign() && session.words.size === currentWords.length ? '✓ 选对啦！' : '✓ 选对啦！强化连射 +1' : '再听听这个词'
     : questionReady ? '看图片，听声音，只选一次' : '先听完单词，再作答';
   panel.className = `question-panel ${q.correct ? 'correct-panel' : ''}`;
   panel.innerHTML = choice || practiceMode === 'phrase' ? pictureQuestion(q) : `<div class="question-prompt">${wordImage(q.word, 'target-picture', '题目图片')}<button class="listen-circle" data-action="question-audio" aria-label="再听一次题目单词" ${q.answered || !questionReady ? 'disabled' : ''}>${soundIcon}</button></div>
@@ -620,7 +629,7 @@ async function answer(id: string): Promise<void> {
   if (session.supplement || battle && campaign()) {
     // Persist the answer and unlock together, before feedback can be interrupted.
     const wasComplete = progress.completed.includes(currentLevel.id);
-    recordLessonWord(progress, currentLevel.id, q.word.id);
+    recordLessonWord(progress, currentLevel.id, q.word.id, lessonWords.map(w => w.id));
     session.unlocked = !wasComplete && progress.completed.includes(currentLevel.id);
     if (battle) {
       showLessonCount();
@@ -755,7 +764,7 @@ function finish(): void {
   const complete = lesson ? !missed : state?.phase === 'won' && state.openingRow === undefined;
   const rescues = state?.rescues.filter(available => !available).length;
   const next = lesson && complete && currentLevel.id < (animals ? 2 : LEVELS.length);
-  const title = lesson ? complete ? '本关 5 个词都练完啦！' : '还差 ' + missed + ' 个词就过关'
+  const title = lesson ? complete ? `本关 ${lessonWords.length} 个词都练完啦！` : '还差 ' + missed + ' 个词就过关'
     : !complete ? '下次再来守护吧' : runMode === 'special' ? '第 3 路挑战成功！' : '花园守住啦！';
   const advice = lesson && missed ? '补练剩下的单词就好，不用重新守护。'
     : session.supplement ? '补练完成！下面是这次的练习记录。'

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
+import { LESSON_SIZE } from '../src/content.ts';
 import { PRESSURE_LEVELS, simulatePlay } from './simulate.ts';
 
-// The five-word campaign has a different workload from previous versions.
+// The longer campaign has a different workload from previous versions.
 const median = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
 const samples: number[] = [];
 let expectedResults = '';
@@ -17,7 +18,7 @@ for (let round = 0; round < 9; round++) {
   const milliseconds = performance.now() - started;
   for (const result of results) {
     assert.equal(result.outcome, 'won');
-    assert.equal(result.answers, 5);
+    assert.equal(result.answers, LESSON_SIZE);
   }
   const serialized = JSON.stringify(results);
   if (round === 0) {
@@ -29,7 +30,7 @@ for (let round = 0; round < 9; round++) {
 }
 const medianMs = median(samples);
 console.log(JSON.stringify({
-  node: process.version, version: 3, workload: 'five-word campaign', warmups: 2, samples: samples.length,
+  node: process.version, version: 4, workload: `${LESSON_SIZE}-word campaign`, warmups: 2, samples: samples.length,
   caveat: 'Node CPU benchmark of the battle engine plus deterministic gardening and question scheduling. No browser, rendering, audio, network or FPS is measured.',
   gamesPerSample: 24, framesPerSample: simulatedFrames, activeSecondsPerSample: simulatedSeconds,
   medianMs, minMs: Math.min(...samples), maxMs: Math.max(...samples),

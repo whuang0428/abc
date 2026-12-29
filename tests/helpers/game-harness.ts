@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm';
 import { Battle, PLANT_RULES } from '../../src/battle.ts';
 import type { BattleOptions } from '../../src/battle.ts';
 import { PHRASES, PhraseDeck } from '../../src/phrases.ts';
-import { WORDS, LEVELS, THEMES, adventure } from '../../src/content.ts';
+import { WORDS, LEVELS, LESSON_SIZE, THEMES, adventure } from '../../src/content.ts';
 import type { Word } from '../../src/content.ts';
 import * as questionModule from '../../src/questions.ts';
 import type { Question, QuestionDeck } from '../../src/questions.ts';
@@ -196,7 +196,7 @@ export function createHarness(mainSource = readSource('main'), initialProgress?:
   const api = runInNewContext(`${strip(readSource('settings'))}\n${strip(readSource('renderer'))}\n${strip(mainSource).replace("await import('./defense.ts')", "await loadDefense(BattleRenderer)")}\n({ audio, openLevel, begin, answer, pause, resume, frame, drawBattle, home, continueMistake,
     state: () => ({ view, learnReady, learnIndex, audioPlaying, questionReady, battle, question, progress,
       pauseReasons, mistakeDelayDone, mistakeAudioDone, battleSuspended, deck }) })`, {
-    ...progressModule, ...familyModule, navigator, sessionStorage, PHRASES, PhraseDeck, adventure, BATTLE_ART, gardenFile, WORDS, LEVELS, THEMES, Battle: HarnessBattle, PLANT_RULES, ...questionModule,
+    ...progressModule, ...familyModule, navigator, sessionStorage, PHRASES, PhraseDeck, adventure, BATTLE_ART, gardenFile, WORDS, LEVELS, LESSON_SIZE, THEMES, Battle: HarnessBattle, PLANT_RULES, ...questionModule,
     loadDefense: async (BattleRenderer: unknown) => {
       await defenseLoader.gate;
       return { Battle: HarnessBattle, PLANT_RULES, BattleRenderer };
@@ -218,7 +218,7 @@ export function createHarness(mainSource = readSource('main'), initialProgress?:
   };
   const prepareBattle = async (id = 1) => {
     await api.openLevel(id);
-    for (let i = 0; i < 5; i++) { api.audio.finish(); await flush(); document.click('learn-next'); await flush(); }
+    for (let i = 0; i < LESSON_SIZE && api.state().view === 'learn'; i++) { api.audio.finish(); await flush(); document.click('learn-next'); await flush(); }
     assert.equal(api.state().view, 'battle');
   };
   const waitForQuestion = () => {

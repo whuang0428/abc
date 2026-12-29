@@ -3,6 +3,7 @@ import type { Battle, BattleState, Zombie } from './battle.ts';
 
 interface Sprite {
   element: HTMLElement;
+  sheet?: HTMLElement;
   bar: HTMLElement | null;
   kind: string;
   row: number;
@@ -10,6 +11,7 @@ interface Sprite {
   hp?: number;
   biting: boolean;
   frame?: number;
+  stride?: number;
   action?: { name: 'firing' | 'aiming'; start: number };
 }
 
@@ -23,12 +25,12 @@ function lanes(rows: number[]): string {
 
 // Each strip is one row. Percentages span the distance from first to last cell.
 function pose(sprite: Sprite, frame: number, count: number): void {
-  if (sprite.frame === frame) return;
+  if (!sprite.sheet || sprite.frame === frame) return;
   sprite.frame = frame;
-  sprite.element.style.backgroundPositionX = `${frame / (count - 1) * 100}%`;
+  sprite.sheet.style.backgroundPositionX = `${frame / (count - 1) * 100}%`;
 }
 
-function zombiePose(z: Zombie, elapsed: number, slow: boolean): number {
+function zombiePose(z: Zombie, elapsed: number, stride: number): number {
   // Hold the bite even if its victim disappeared during the same update.
   if (z.lastBite && (!z.targetId || z.lastBite.targetId === z.targetId)) {
     const age = elapsed - z.lastBite.at;
@@ -36,8 +38,7 @@ function zombiePose(z: Zombie, elapsed: number, slow: boolean): number {
     if (z.targetId && age < .6) return age < .4 ? 12 : 13;
   }
   if (z.targetId) return z.biteElapsed < 1 ? 8 : z.biteElapsed < 1.65 ? 9 : 10;
-  // Both travel speeds use a readable stride. The world clock stops during questions.
-  return Math.floor(elapsed * (slow ? 6 : 8) + z.row * 3) % 8;
+  return Math.floor(stride) % 8;
 }
 
 /** Cache DOM references and only write values that have actually changed. */
@@ -48,6 +49,7 @@ export class BattleRenderer {
   private laneKey = '';
   private rescueKey = '';
   private lastDraw = -1;
+  private reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
   private lastBoost = '';
   private earned = 0;
   private layer: HTMLElement;
@@ -93,7 +95,9 @@ export class BattleRenderer {
 
   draw(state: BattleState, suspended = false, danger: Battle['danger'] = null, lesson = false): void {
     const alive = new Set<string>();
-    const advanced = this.lastDraw !== state.elapsed;
+    const dt = state.elapsed - this.lastDraw;
+    const advanced = dt > 0;
+    const reduce = this.reducedMotion?.matches;
     this.lastDraw = state.elapsed;
     const left = (x: number) => `${(x + .5) / (state.cols + 1) * 100}%`;
     const put = (id: string, kind: string, row: number, x: number, hp?: number, maxHp?: number, biting = false) => {
@@ -102,13 +106,22 @@ export class BattleRenderer {
       if (!sprite) {
         const element = this.document.createElement('div');
         element.className = `entity ${kind === 'zombie' || kind === 'pea' ? kind : 'plant'}`;
+        if (kind === 'zombie' && maxHp && maxHp > 3) element.classList.add('strong');
+        sprite = { element, bar: null, kind, row, x: NaN, biting: false };
+        if (kind === 'zombie' || kind === 'shooter') {
+          sprite.sheet = this.document.createElement('span');
+          sprite.sheet.className = 'pose';
+          element.append(sprite.sheet);
+        } else if (kind !== 'pea') element.innerHTML = this.image(kind);
         if (kind !== 'pea') {
-          const art = kind === 'zombie' || kind === 'shooter' ? '<span class="pose"></span>' : this.image(kind);
-          element.innerHTML = `${art}<span class="health-bar"><i></i></span>`;
+          const health = this.document.createElement('span');
+          health.className = 'health-bar';
+          sprite.bar = this.document.createElement('i');
+          health.append(sprite.bar);
+          element.append(health);
         }
         element.style.top = `${(row + 0.5) / state.rows * 100}%`;
         this.layer.append(element);
-        sprite = { element, bar: kind === 'pea' ? null : element.querySelector<HTMLElement>('.health-bar i'), kind, row, x: NaN, biting: false };
         this.sprites.set(id, sprite);
       }
       const { element, bar } = sprite;
@@ -116,7 +129,7 @@ export class BattleRenderer {
       if (sprite.biting !== biting) { element.classList.toggle('biting', biting); sprite.biting = biting; }
       if (hp !== undefined && hp !== sprite.hp) {
         if (bar && maxHp) bar.style.width = `${Math.max(0, hp) / maxHp * 100}%`;
-        if (sprite.hp !== undefined && hp < sprite.hp) {
+        if (!reduce && sprite.hp !== undefined && hp < sprite.hp) {
           element.classList.add('hit'); this.later(() => element.classList.remove('hit'), 250);
         }
         sprite.hp = hp;
@@ -138,11 +151,22 @@ export class BattleRenderer {
         sprite.element.classList.add(shot.action);
       }
       const age = sprite.action?.name === 'firing' ? state.elapsed - sprite.action.start : .3;
-      pose(sprite, age < .075 ? 0 : age < .16 ? 1 : age < .24 ? 2 : 3, 4);
+      const frame = age < .075 ? 0 : age < .16 ? 1 : age < .24 ? 2 : 3;
+      pose(sprite, reduce && age < .3 ? 0 : frame, 4);
     }
     for (const z of state.zombies) {
-      const frame = zombiePose(z, state.elapsed, state.slow);
-      pose(put(z.id, 'zombie', z.row, z.x, z.hp, 3, frame >= 8), frame, 14);
+      const previous = this.sprites.get(z.id);
+      let stride = previous?.stride ?? z.row * 3;
+      if (advanced && previous && z.x < previous.x) {
+        // One eight-frame stride covers about a third of a tile. Keep even the
+        // slowest review pace legible, without marching in place while stopped.
+        const frames = Math.min(8 * dt, Math.max(3 * dt, (previous.x - z.x) * 24));
+        stride += frames * (reduce ? .6 : 1);
+      }
+      const frame = zombiePose(z, state.elapsed, stride);
+      const sprite = put(z.id, 'zombie', z.row, z.x, z.hp, z.maxHp ?? 3, frame >= 8);
+      sprite.stride = stride;
+      pose(sprite, frame, 14);
     }
     for (const p of state.projectiles) {
       if (p.delay && p.delay > 0) continue;

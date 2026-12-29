@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { WORDS, LEVELS } from '../src/content.ts';
-import { QuestionDeck } from '../src/questions.ts';
+import { QuestionDeck, selectLessonWords } from '../src/questions.ts';
 import { freshProgress, markSeen, recordFirstChoice, recordLessonWord, saveProgress, loadProgress, STORAGE_KEY } from '../src/progress.ts';
 import { simulatePlay, PRESSURE_LEVELS } from '../scripts/simulate.ts';
 
@@ -13,7 +13,6 @@ test('24 gardens in slow mode teach all 120 words and preserve learning, stars, 
     setItem: (key: string, value: string) => { saved.set(key, value); },
   };
   const ids = new Set(WORDS.map(word => word.id));
-  const byId = new Map(WORDS.map(word => [word.id, word]));
   let progress = freshProgress();
   const encountered = new Set<string>();
   let totalAnswers = 0;
@@ -24,12 +23,12 @@ test('24 gardens in slow mode teach all 120 words and preserve learning, stars, 
   assert.equal(ids.size, 120);
   for (const level of LEVELS) {
     assert.deepEqual(progress.completed, LEVELS.filter(item => item.id < level.id).map(item => item.id));
-    const taught = level.wordIds.map(id => byId.get(id)!);
+    const taught = selectLessonWords(level, WORDS, progress);
     taught.forEach(word => markSeen(progress, word.id));
     progress.tutorialDone = true;
     progress.sfx = level.id % 2 === 0;
     const deck = new QuestionDeck(taught, WORDS, progress, () => 0.37);
-    assert.ok(deck.targetWords.length <= 8);
+    assert.equal(deck.targetWords.length, 10);
     const levelWords = new Set<string>();
     let levelCorrect = 0;
     let previousAmmoSpent = 0;
@@ -37,7 +36,7 @@ test('24 gardens in slow mode teach all 120 words and preserve learning, stars, 
     const result = simulatePlay({
       lesson: true, rows: level.rows as 3 | 5, totalZombies: level.totalZombies, spawnInterval: level.spawnInterval,
       seed: level.id, accuracy: 1, responseSeconds: 6, wallUnlocked: level.id >= 3, slow: true,
-      answer: number => number !== 5,
+      answer: number => number !== 10,
       onAnswer: (correct, id, battle) => {
         const question = deck.nextMissing();
         assert.equal(question.id, id);
@@ -53,7 +52,7 @@ test('24 gardens in slow mode teach all 120 words and preserve learning, stars, 
         levelWords.add(question.word.id);
         totalAnswers++;
         recordFirstChoice(progress, question.word.id, correct, totalAnswers * 1000);
-        recordLessonWord(progress, level.id, question.word.id);
+        recordLessonWord(progress, level.id, question.word.id, taught.map(w => w.id));
         if (correct) {
           levelCorrect++;
           totalCorrect++;
@@ -72,9 +71,10 @@ test('24 gardens in slow mode teach all 120 words and preserve learning, stars, 
       onStep: (_battle, seconds) => { progress.seconds += seconds; },
     });
     assert.equal(result.outcome, 'won', `Garden ${level.id} is completable with active gardening and spaced answers`);
-    assert.ok(level.wordIds.every(id => levelWords.has(id)), `Garden ${level.id} exercises its five newly introduced words`);
-    assert.equal(result.answers, 5);
-    assert.equal(result.correct, 4, 'A wrong answer on the last word still completes the lesson');
+    assert.ok(level.wordIds.every(id => levelWords.has(id)), `Garden ${level.id} covers its five core words`);
+    assert.equal(levelWords.size, 10);
+    assert.equal(result.answers, 10);
+    assert.equal(result.correct, 9, 'A wrong answer on the last word still completes the lesson');
     assert.equal(progress.pendingLesson, undefined);
     assert.ok(progress.completed.includes(level.id));
     totalActiveSeconds += result.activeSeconds;
@@ -94,12 +94,12 @@ test('24 gardens in slow mode teach all 120 words and preserve learning, stars, 
   assert.equal(Object.values(progress.stats).reduce((sum, stat) => sum + stat.attempts, 0), totalAnswers);
   assert.equal(Object.values(progress.stats).reduce((sum, stat) => sum + stat.firstCorrect, 0), totalCorrect);
   assert.equal(Object.values(progress.stats).reduce((sum, stat) => sum + stat.assisted, 0), 0);
-  assert.equal(totalAnswers, 120);
-  assert.equal(Object.values(progress.stats).filter(stat => stat.needsReview).length, 24);
-  assert.ok(Object.values(progress.stats).every(stat => !stat.starEarned), 'One attempt per word cannot earn review stars');
+  assert.equal(totalAnswers, 240);
+  assert.ok(Object.values(progress.stats).some(stat => stat.needsReview));
+  assert.ok(Object.values(progress.stats).some(stat => stat.starEarned));
 });
 
-test('seeded lessons end after five submissions and never advance while waiting for an answer', () => {
+test('seeded lessons end after ten submissions and never advance while waiting for an answer', () => {
   for (const [index, configuration] of PRESSURE_LEVELS.entries()) {
     const { rows, totalZombies, spawnInterval } = LEVELS[index];
     assert.deepEqual(configuration, { rows, totalZombies, spawnInterval });
@@ -107,10 +107,10 @@ test('seeded lessons end after five submissions and never advance while waiting 
     const first = simulatePlay(options);
     assert.deepEqual(simulatePlay(options), first);
     assert.equal(first.outcome, 'won');
-    assert.equal(first.answers, 5);
-    assert.ok(first.activeSeconds < 11 + (configuration.totalZombies - 1) * configuration.spawnInterval / 2);
+    assert.equal(first.answers, 10);
+    assert.ok(first.activeSeconds >= 153 && first.activeSeconds < 16 + (configuration.totalZombies - 1) * configuration.spawnInterval);
     const wrong = simulatePlay({ ...options, accuracy: 0 });
-    assert.equal(wrong.answers, 5);
+    assert.equal(wrong.answers, 10);
     assert.equal(wrong.correct, 0);
     assert.equal(wrong.outcome, 'won');
     assert.ok(first.ammoSpent <= first.correct);
