@@ -229,6 +229,7 @@ test('a replay keeps the recap and resumes the same remaining words before rotat
   assert.match(resumed.document.app.innerHTML, /已练 1\/10，继续练 9 个词/);
   resumed.document.click('recap');
   assert.match(resumed.document.app.innerHTML, /继续练第 24 关/);
+  assert.match(resumed.document.app.innerHTML, /已练 1\/120 词/);
   resumed.document.click('level', '24'); await flush();
   const answered = new Set([first]);
   for (let i = 1; i < 10; i++) {
@@ -241,10 +242,58 @@ test('a replay keeps the recap and resumes the same remaining words before rotat
   }
   assert.deepEqual(answered, new Set(targets));
   assert.deepEqual(reload(resumed).progress.lastFinale, targets);
+  assert.match(resumed.document.app.innerHTML, /已完成 1\/15 场/);
+  assert.match(resumed.document.app.innerHTML, /已练 10\/120 词/);
   resumed.document.click('retry'); await flush();
   const next = resumed.api.state().deck!.targetWords;
   assert.ok(next.some(w => w.id === missed));
   assert.ok(next.every(w => !answered.has(w.id)));
+});
+
+test('finale fills gaps in old card history and never counts optional battles as full rounds', async () => {
+  const p = profile(23);
+  p.seen = p.seen.filter(id => id !== 'pear');
+  const h = createHarness(undefined, p);
+  await h.api.openLevel(24);
+  assert.equal(h.api.state().view, 'learn');
+  assert.equal(h.api.audio.spoken.at(-1), 'pear');
+  assert.ok(!reload(h).progress.seen.includes('pear'));
+  h.api.audio.finish(); await flush();
+  h.document.click('learn-next'); await flush();
+  assert.equal(reload(h).progress.seen.length, 120);
+  assert.match(h.document.app.innerHTML, /已练 0\/120 词/);
+  h.document.click('route', 'short'); h.document.click('begin');
+  await answerPractice(h);
+  assert.equal(reload(h).progress.finale, undefined);
+});
+
+test('last round resumes at 119 words, reaches 120 and starts a new cycle only on replay', async () => {
+  const p = profile(24);
+  for (const id of p.seen) recordFirstChoice(p, id, true);
+  const last = WORDS.filter((_, i) => i % 10 === 0).slice(0, 10).map(w => w.id);
+  const targets = WORDS.filter((_, i) => i % 10 === 1).slice(0, 10).map(w => w.id);
+  p.lastFinale = last;
+  p.finale = { rounds: 14, words: p.seen.filter(id => !targets.slice(2).includes(id)) };
+  for (const id of targets.slice(0, 9)) recordLessonWord(p, 24, id, targets);
+  const h = createHarness(undefined, p);
+  h.document.click('parent');
+  assert.match(h.document.app.innerHTML, /已完成 14\/15 场/);
+  assert.match(h.document.app.innerHTML, /已练 119\/120 词.*还剩 1 词/);
+  h.document.click('home'); h.document.click('level', '24'); await flush();
+  h.api.audio.finish(); await flush();
+  h.document.click('answer', targets[9]);
+  const saved = reload(h);
+  assert.equal(saved.status, 'ok');
+  assert.equal(saved.progress.finale?.words.length, 120);
+  h.api.audio.finish(); await flush();
+  assert.match(h.document.app.innerHTML, /已完成 15\/15 场/);
+  assert.match(h.document.app.innerHTML, /已练 120\/120 词（100%）/);
+  h.document.click('recap');
+  assert.match(h.document.app.innerHTML, /第 1 期/);
+  h.document.click('level', '24'); await flush();
+  assert.match(h.document.app.innerHTML, /第 2 期.*已完成 0\/15 场/);
+  assert.match(h.document.app.innerHTML, /已练 0\/120 词/);
+  assert.deepEqual(reload(h).progress, saved.progress);
 });
 
 test('invalid P1 extensions remain intact instead of being overwritten', () => {

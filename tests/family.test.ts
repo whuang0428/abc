@@ -161,6 +161,12 @@ test('only the original course accepts a pending or completed lesson 25 in a bac
   assert.equal(p.pendingLesson, undefined);
   restore();
   assert.deepEqual(p.lastFinale, targets);
+  assert.deepEqual(p.finale, { rounds: 1, words: targets });
+  for (const finale of [
+    { rounds: 1, words: [...targets, targets[0]] }, { rounds: 1, words: targets.slice(1) },
+    { rounds: 1, words: [...targets.slice(1), 'bogus'] }, { rounds: 1.5, words: targets },
+    { rounds: 0, words: targets }, { rounds: 15, words: targets },
+  ]) assert.equal(previewBackup(exportBackup({ ...p, finale }, 1), ids, target), null);
   for (const lastFinale of [targets.slice(1), [...targets.slice(1), targets[1]], LEVELS[0].wordIds]) {
     assert.equal(previewBackup(exportBackup({ ...p, lastFinale }, 1), ids, target), null);
   }

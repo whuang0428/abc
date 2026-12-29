@@ -584,30 +584,12 @@
 .journey .section-heading { margin: 30px 0 17px; }
 .journey .section-heading h2 { font-size: 25px; margin-top: 2px; }
 .journey .progress-note b { color: #ffdc79; }
-.journey .level-card {
-  border: 1px solid #e2af4c;
-  border-radius: 12px;
-  color: var(--ink);
-  box-shadow: var(--rim);
-  background: var(--paper);
-  padding: 14px;
-}
-.level-card .level-top, .level-card p { color: #67431e; font-size: 12px; }
-.level-card .level-top > span:first-child {
-  font: bold 18px var(--display);
-  font-variant-numeric: tabular-nums;
-}
-.journey .level-card.locked {
-  background: linear-gradient(145deg,#244338,#122d28);
-  border-color: #9b976966;
-  box-shadow: inset 0 0 0 3px #0b1c1a66;
-}
-.journey .level-card.locked :is(.level-top,h3,p) { color: #c2cfba; }
-.journey .level-card.locked .level-art { filter: saturate(.55); opacity: .78; }
-.level-card .level-track { background: #0a1f1c55; border-radius: 5px; overflow: hidden; }
-.level-card .level-track i { background: #6e9b35; }
-.journey .level-card.completed { background: linear-gradient(#eef4ba,#bace87); }
-.journey .level-card h3 { font-size: 16px; }
+.cycle { display: block; font-size: 15px; line-height: 1.4; font-weight: 600; font-variant-numeric: tabular-nums; }
+.cycle progress { display: block; width: 100%; height: 12px; margin: 3px 0; accent-color: #33864c; }
+.result-main > .cycle { margin: 14px auto; max-width: 320px; }
+.play-shell .cycle { font-size: clamp(12px, 1.6vw, 16px); }
+.parent-main .cycle { flex: 1; min-width: 205px; }
+.parent-main .cycle + p { flex: 2; font-size: 14px; }
 
 /* Match the lesson and result surfaces without changing practice or the dictionary. */
 .journey .learn-heading p, .journey .result-main > p { color: #fcebc1; }
@@ -644,13 +626,9 @@
 .journey .word-chip em { color: #90300d; }
 .journey .word-chip svg { color: #6a522a; }
 @media (max-width:1100px) {
-  .journey .level-card { padding: 11px 10px; }
-  .journey .level-card h3 { font-size: 14px; }
-  .journey .level-card p { font-size: 11px; }
   .journey .hero-actions .button { padding: 12px 16px; font-size: 16px; }
 }
 @media (max-width: 959px) {
-  .journey .level-grid { grid-template-columns: repeat(4,minmax(0,1fr)); }
   .journey .hero-actions .button { padding: 11px 13px; font-size: 14px; }
   .journey .site-header nav { gap: 6px; }
 }
@@ -666,7 +644,6 @@
   .journey .result-actions .button { padding-block: 8px; }
 }
 @media (max-width: 640px) {
-  .journey .level-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .journey .site-header { gap: 4px; }
   .journey .brand { gap: 5px; }
   .journey .brand b { font-size: 11px; }

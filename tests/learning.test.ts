@@ -373,7 +373,7 @@ test('the finale selects one word per theme, keeps mistakes and rejects a single
   assert.equal(validProgress({ ...p, mixedLessons: 'no' }, ids), false);
 });
 
-test('the finale balances persistent mistakes with the oldest words from other themes', () => {
+test('the finale reserves two places for mistakes and eight for neglected words from other themes', () => {
   const p = freshProgress();
   const now = new Date(2026, 4, 15, 12).getTime();
   const firstPerTheme = WORDS.filter((_, i) => i % 10 === 0);
@@ -382,7 +382,10 @@ test('the finale balances persistent mistakes with the oldest words from other t
   for (const w of neglected) p.stats[w.id].lastPracticed = now - 500;
   for (const [i, w] of firstPerTheme.entries()) recordFirstChoice(p, w.id, false, now + i);
   const targets = selectLessonWords(LEVELS[23], WORDS, p, now + 20);
-  assert.deepEqual(targets, [...firstPerTheme.slice(0, 6), ...neglected]);
+  assert.deepEqual(targets.slice(0, 2), firstPerTheme.slice(0, 2));
+  assert.equal(targets.slice(2).length, 8);
+  assert.ok(targets.slice(2).every(w => !p.stats[w.id].needsReview));
+  assert.deepEqual(targets.slice(2, 6), neglected);
 });
 
 test('when a corrected mistake is due, it outranks a due word with no mistakes', () => {

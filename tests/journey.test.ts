@@ -161,48 +161,65 @@ test('players who finished both original animal lessons cover 120 words by garde
   }
 });
 
-for (const finale of [24, 25]) test(`garden ${finale} rotates review words across replays and reloads without unlocking twice`, () => {
-  let progress = freshProgress();
-  if (finale === 25) delete progress.mixedLessons;
-  const course = Array.from({ length: finale }, (_, i) => i + 1);
-  progress.completed = course.slice(0, -1);
-  let now = Date.UTC(2026, 0, 1, 12);
-  for (const word of WORDS) recordFirstChoice(progress, word.id, true, now++);
-  let previous: string[] = [];
+for (const finale of [24, 25]) for (const policy of ['persistent mistakes', 'all wrong', 'all correct']) {
+  test(`garden ${finale} covers 120 words in each of three 15-round cycles after reloads (${policy})`, () => {
+    const ids = new Set(WORDS.map(w => w.id));
+    assert.equal(ids.size, 120);
+    const themes = [...new Set(WORDS.map(w => w.theme))].slice(0, 6);
+    const mistakes = new Set(themes.flatMap(theme => WORDS.filter(w => w.theme === theme).slice(0, 2).map(w => w.id)));
+    assert.equal(mistakes.size, 12);
+    const correct = (id: string) => policy === 'all correct' || (policy === 'persistent mistakes' && !mistakes.has(id));
+    let progress = freshProgress();
+    if (finale === 25) delete progress.mixedLessons;
+    const course = Array.from({ length: finale }, (_, i) => i + 1);
+    progress.completed = course.slice(0, -1);
+    let now = Date.UTC(2026, 0, 1, 12);
+    for (const id of ids) recordFirstChoice(progress, id, correct(id), now++);
+    let raw: string | null = null;
+    const storage = { getItem: () => raw, setItem: (_key: string, value: string) => { raw = value; } };
+    let previous = new Set<string>();
 
-  function play(correct: boolean) {
-    const level = levelsFor(progress).at(-1)!;
-    assert.equal(level.id, finale);
-    const words = selectLessonWords(level, WORDS, progress, now);
-    const targets = words.map(w => w.id);
-    assert.equal(targets.length, 10);
-    assert.equal(new Set(words.map(w => w.theme)).size, 10);
-    assert.deepEqual(targets.filter(id => previous.includes(id)), [], 'Consecutive reviews share no words');
-    const deck = new QuestionDeck(words, WORDS, progress, () => .37, now);
-    for (let i = 0; i < targets.length; i++) {
-      const { id } = deck.nextMissing().word;
-      recordFirstChoice(progress, id, correct, now++);
-      recordLessonWord(progress, finale, id, targets);
+    for (let cycle = 1; cycle <= 3; cycle++) {
+      // Count actual answers independently of the schedule and saved progress.
+      const answered = new Set<string>();
+      let repeatedMistakes = 0;
+      for (let round = 1; round <= 15; round++) {
+        const level = levelsFor(progress).at(-1)!;
+        assert.equal(level.id, finale);
+        const words = selectLessonWords(level, WORDS, progress, now);
+        const targets = words.map(w => w.id);
+        assert.equal(targets.length, 10);
+        const deck = new QuestionDeck(words, WORDS, progress, () => .37, now);
+        const current = new Set<string>();
+        const topics = new Set<string>();
+        for (let i = 0; i < 10; i++) {
+          const { id, theme } = deck.nextMissing().word;
+          assert.ok(!previous.has(id), `Repeated ${id} in cycle ${cycle}, round ${round}`);
+          recordFirstChoice(progress, id, correct(id), now++);
+          recordLessonWord(progress, finale, id, targets);
+          if (answered.has(id) && !correct(id)) repeatedMistakes++;
+          answered.add(id);
+          current.add(id);
+          topics.add(theme);
+        }
+        assert.equal(topics.size, 10);
+        assert.deepEqual(current, new Set(targets));
+        previous = current;
+        assert.ok(saveProgress(storage, progress));
+        const loaded = loadProgress(storage, ids);
+        assert.equal(loaded.status, 'ok');
+        progress = loaded.progress;
+        assert.deepEqual(progress.completed, course);
+        assert.equal(progress.pendingLesson, undefined);
+        assert.equal(progress.finale?.rounds, (cycle - 1) * 15 + round);
+        assert.deepEqual(new Set(progress.finale?.words), answered);
+        now += 86_400_000;
+      }
+      assert.deepEqual(answered, ids, `Cycle ${cycle} should cover the full vocabulary`);
+      if (policy === 'persistent mistakes') assert.ok(repeatedMistakes > 0, 'Errors receive extra review');
     }
-    assert.deepEqual(progress.completed, course);
-    assert.equal(progress.pendingLesson, undefined);
-    previous = targets;
-    return targets;
-  }
-
-  const missed = play(false);
-  play(true);
-  const retry = play(false);
-  assert.ok(retry.some(id => missed.includes(id)), 'Missed words return after a different set');
-
-  let raw: string | null = null;
-  const storage = { getItem: () => raw, setItem: (_key: string, value: string) => { raw = value; } };
-  assert.ok(saveProgress(storage, progress));
-  const loaded = loadProgress(storage, new Set(WORDS.map(w => w.id)));
-  assert.equal(loaded.status, 'ok');
-  progress = loaded.progress;
-  play(true);
-});
+  });
+}
 
 test('seeded lessons end after ten submissions and never advance while waiting for an answer', () => {
   for (const [index, configuration] of PRESSURE_LEVELS.entries()) {

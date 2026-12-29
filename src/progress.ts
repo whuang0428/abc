@@ -49,6 +49,8 @@ export interface Progress {
   pendingLesson?: { level: number; words: string[]; targets?: string[] };
   /** Only the last finished comprehensive review, shared by all replay entry points. */
   lastFinale?: string[];
+  /** Total completed reviews and distinct words from the most recent cycle. */
+  finale?: { rounds: number; words: string[] };
   seen: string[];
   stats: Record<string, WordStat>;
   seconds: number;
@@ -176,6 +178,30 @@ export function lessonTargets(pending: NonNullable<Progress['pendingLesson']>): 
   return pending.targets ?? LEGACY_COURSE[pending.level - 1].wordIds;
 }
 
+export const COVERAGE_SLOTS = 8;
+export const CYCLE_LENGTH = WORDS.length / COVERAGE_SLOTS;
+
+// Leave the completed cycle visible on the results screen until the next run.
+export function reviewCycle(p: Progress, next = false) {
+  const total = p.finale?.rounds ?? 0;
+  const rounds = total % CYCLE_LENGTH || (total && !next ? CYCLE_LENGTH : 0);
+  return { number: (total - rounds) / CYCLE_LENGTH + 1, rounds,
+    covered: new Set(rounds ? p.finale!.words : []) };
+}
+
+export function remainingByTheme(covered: Set<string>) {
+  const counts = new Map<Word['theme'], number>();
+  for (const w of WORDS) if (!covered.has(w.id)) counts.set(w.theme, (counts.get(w.theme) ?? 0) + 1);
+  return counts;
+}
+
+// One word per theme and eight guaranteed places per remaining round.
+function feasible(covered: Set<string>, rounds: number): boolean {
+  const left = CYCLE_LENGTH - rounds;
+  return WORDS.length - covered.size <= COVERAGE_SLOTS * left &&
+    [...remainingByTheme(covered).values()].every(n => n <= left);
+}
+
 // Once the course is complete, only its finale keeps a resumable replay.
 function lessonForAnswers(course: Level[], completed: number): Level {
   return course[completed] ?? course.at(-1)!;
@@ -193,7 +219,10 @@ function validTargets(progress: Progress, lesson: Level, targets: string[]): boo
 
 function validLessonPlan(p: Progress, lesson: Level, targets?: string[]): boolean {
   if (targets === undefined) return lesson.wordIds.length > 0;
-  return validTargets(p, lesson, targets) && !targets.some(id => p.lastFinale?.includes(id));
+  if (!validTargets(p, lesson, targets) || targets.some(id => p.lastFinale?.includes(id))) return false;
+  if (lesson.wordIds.length) return true;
+  const { covered, rounds } = reviewCycle(p, true);
+  return feasible(new Set([...covered, ...targets]), rounds + 1);
 }
 
 export function validProgress(value: unknown, ids: Set<string>): value is Progress {
@@ -204,6 +233,14 @@ export function validProgress(value: unknown, ids: Set<string>): value is Progre
   const course = p.mixedLessons ? LEVELS : LEGACY_COURSE;
   if (p.lastFinale !== undefined && (p.completed.length !== course.length ||
     !validTargets(p, course.at(-1)!, p.lastFinale) || !p.lastFinale.every(id => p.stats[id]?.attempts > 0))) return false;
+  const cycle = p.finale;
+  if (cycle !== undefined) {
+    if (!cycle || !p.lastFinale || !Number.isSafeInteger(cycle.rounds) || cycle.rounds < 1 ||
+      !Array.isArray(cycle.words) || !cycle.words.every(id => ids.has(id) && p.stats[id]?.attempts > 0)) return false;
+    const { covered, rounds } = reviewCycle(p);
+    if (covered.size !== cycle.words.length || covered.size > rounds * LESSON_SIZE ||
+      !p.lastFinale.every(id => covered.has(id)) || !feasible(covered, rounds)) return false;
+  }
   const pending = p.pendingLesson;
   if (pending !== undefined) {
     const lesson = lessonForAnswers(course, p.completed.length);
@@ -494,7 +531,11 @@ export function recordLessonWord(progress: Progress, level: number, id: string, 
     progress.pendingLesson = pending;
     return;
   }
-  if (!lesson.wordIds.length) progress.lastFinale = [...required];
+  if (!lesson.wordIds.length) {
+    const { covered } = reviewCycle(progress, true);
+    progress.finale = { rounds: (progress.finale?.rounds ?? 0) + 1, words: [...new Set([...covered, ...required])] };
+    progress.lastFinale = [...required];
+  }
   if (progress.completed.includes(level)) delete progress.pendingLesson;
   else completeLevel(progress, level);
 }

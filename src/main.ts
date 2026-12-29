@@ -15,7 +15,7 @@ import type { BattleRenderer } from './renderer.ts';
 import { BATTLE_ART, gardenFile, preloadImages } from './assets.ts';
 import { QuestionDeck, selectLessonWords, selectReviewWords, eligibleReviewWords, selectDailyWords, selectErrorWords } from './questions.ts';
 import type { Question } from './questions.ts';
-import { freshProgress, levelsFor, carriedReviews, lessonTargets, loadProgress, saveProgress, markSeen, recordFirstChoice, recordLessonWord, growthStage, studySummary, trendSummary, beginChoice, markExposure, firstChoiceSummary } from './progress.ts';
+import { freshProgress, reviewCycle, levelsFor, carriedReviews, lessonTargets, loadProgress, saveProgress, markSeen, recordFirstChoice, recordLessonWord, growthStage, studySummary, trendSummary, beginChoice, markExposure, firstChoiceSummary } from './progress.ts';
 import type { Progress, PracticeMode } from './progress.ts';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
@@ -286,9 +286,12 @@ async function openLevel(id: number, review = false, slow = false, mode: typeof 
   if (lessonWords.length !== LESSON_SIZE) {
     home(); toast('可复习的主题还不够，先回到前面的关卡练一练吧'); return;
   }
-  if (!currentLevel.wordIds.length) return prepareBattle();
-  // Only the first lesson introduces all ten words.
-  currentWords = lessonWords.filter(w => id === 1 || currentLevel.wordIds.includes(w.id) || !progress.seen.includes(w.id));
+  // A normally unlocked finale has all 120 words. Fill any gaps in an
+  // older profile with real cards before asking questions from that theme.
+  currentWords = currentLevel.wordIds.length
+    ? lessonWords.filter(w => id === 1 || currentLevel.wordIds.includes(w.id) || !progress.seen.includes(w.id))
+    : WORDS.filter(w => !progress.seen.includes(w.id));
+  if (!currentWords.length) return prepareBattle();
   view = 'learn'; renderLearn();
 }
 
@@ -302,6 +305,7 @@ function renderLearn(): void {
   const word = currentWords[learnIndex];
   const credit = currentLevel.id === 2 ? carriedReviews(progress).length : 0;
   const note = credit ? `已复习 ${credit} 个动物词，这次还练 ${LESSON_SIZE - credit} 个词`
+    : !currentLevel.wordIds.length ? '先补听没见过的词，再开始综合复习'
     : currentWords.length === LESSON_SIZE ? '学习时没有僵尸，可以慢慢听'
     : `${currentWords.length} 个${progress.completed.includes(currentLevel.id) ? '重点词' : '新词'}，穿插 ${LESSON_SIZE - currentWords.length} 个复习词`;
   expose([word.id]);
@@ -399,6 +403,15 @@ function createBattle(): void {
   });
 }
 
+function cycleMeter(start = false): string {
+  const pending = progress.pendingLesson;
+  const resuming = pending?.level === levelsFor(progress).length;
+  const { number, rounds, covered } = reviewCycle(progress, start || resuming);
+  if (resuming) pending.words.forEach(id => covered.add(id));
+  const count = covered.size;
+  return template('cycle-meter', { number, rounds, count, left: WORDS.length - count, percent: Math.round(count * 100 / WORDS.length) });
+}
+
 function renderBattle(): void {
   const b = battle!;
   guiding = !progress.tutorialDone;
@@ -406,22 +419,17 @@ function renderBattle(): void {
     `<button class="lane-choice" data-action="lane" data-id="${row}" aria-label="第 ${row + 1} 路优先防守"><span class="lane-flag" aria-hidden="true">${row + 1}</span></button>`);
   const carts = b.state.rescues.map((_, row) =>
     `<span class="rescue" data-row="${row}" style="top:${(row + .5) / b.state.rows * 100}%" title="第 ${row + 1} 路还有一次救援"><i></i>${image('mower')}</span>`);
-  app.innerHTML = `<main class="play-shell" ${scenery()}><header class="play-header">
-    <button class="play-logo" data-action="pause">${image('sunflower')}<span>${reviewMode ? '温习小花园' : currentLevel.title}<small id="speed-label">${slowMode ? '慢一点模式' : 'WORD GARDEN'}</small></span></button>
-    <div class="wave-meter"><span id="wave-label">已练 0/${currentWords.length}</span><div><i id="wave-fill"></i></div></div>
-    <div class="ammo-counter"><span>强化连射</span><strong id="ammo-count">0</strong></div>
-    <div class="sun-counter">${image('sun')}<strong id="sun-count">0</strong></div>
-    <button class="icon-button guide-button" data-action="guide">${guiding ? '跳过' : '帮助'}</button><button class="icon-button pause-button" data-action="pause" aria-label="暂停游戏">Ⅱ</button></header>
-    <div class="battle-layout"><section class="board-wrap">
-      <div class="board-caption"><span id="battle-tip" role="status">点一路插旗，伙伴会自动布防</span><span id="danger" role="status"></span><span id="enemy-warning" role="status"></span></div>
-      <div class="battle-board" id="battle-board" style="--rows:${b.state.rows};--cols:${b.state.cols + 1}">
-        <div class="board-tiles">${lanes.join('')}</div><div id="danger-lane" aria-hidden="true"></div>
-        <div class="battle-entities" id="battle-entities" aria-hidden="true"></div><div class="rescue-lanes">${carts.join('')}</div>
-        <div class="fence-edge"></div>${routePicker()}
-      </div>
-      <div class="board-bottom"><span id="battle-event" role="status">阳光自动收集 · 每路一次救援</span><span>答对就能强化连射</span></div>
-    </section></div>
-    <section class="question-panel" id="question-panel"><div class="ready-illustration">${image('seed')}</div><div class="ready-copy"><h2>${currentLevel.wordIds.length ? '选一选来客的速度' : '10 个主题各复习 1 个词'}</h2><p>${trendSummary(progress).slow ? '想多点时间？试试「慢一点」。' : '选「慢一点」，来客走得慢些。'}</p></div>${speedChoices()}<button class="button primary large" data-action="begin">开始守护</button></section><div id="overlay-root"></div><div class="rotate-notice" id="rotate-notice">${image('seed')}<h2>把平板横过来</h2><p>横屏才能看见完整花园。游戏已暂停。</p><button class="button" data-action="portrait-exit">返回花园</button></div><p id="save-warning" class="save-warning" role="status">${saveMessage()}</p></main>`;
+  app.innerHTML = `<main class="play-shell" ${scenery()}>${template('play-page', {
+    flower: image('sunflower'), title: reviewMode ? '温习小花园' : currentLevel.title,
+    speed: slowMode ? '慢一点模式' : 'WORD GARDEN', words: currentWords.length,
+    sun: image('sun'), help: guiding ? '跳过' : '帮助', rows: b.state.rows, cols: b.state.cols + 1,
+    lanes: lanes.join(''), carts: carts.join(''), routes: routePicker(), seed: image('seed'),
+    prompt: currentLevel.wordIds.length ? '选一选来客的速度' : '10 个主题各复习 1 个词',
+    note: currentLevel.wordIds.length
+      ? trendSummary(progress).slow ? '想多点时间？试试「慢一点」。' : '选「慢一点」，来客走得慢些。'
+      : cycleMeter(true),
+    speeds: speedChoices(), warning: saveMessage(),
+  })}</main>`;
   renderer = new defense.BattleRenderer(document, image);
   showLessonCount(); drawBattle(); checkOrientation();
 }
@@ -795,6 +803,7 @@ function finish(): void {
   app.innerHTML = `<div class="site-wrap journey" ${scenery()}>${header(true)}<main class="result-main">
     <div class="result-badge">${image(complete ? 'trophy' : 'seed')}</div>
     <h1>${title}</h1><p>${advice}</p>
+    ${lesson && !currentLevel.wordIds.length ? cycleMeter() : ''}
     ${reviewMode && complete ? lightLeaves() : ''}
     ${sessionReport(rescues)}
     ${session.unlocked && currentLevel.id === 2 ? `<div class="unlock-card">${image('wall')}<div><span>新的植物伙伴</span><h3>坚果守卫已加入花园</h3><p>站在前面保护射手，让你多一点思考时间。</p></div></div>` : ''}
@@ -819,6 +828,7 @@ function recap(): void {
   app.innerHTML = `<div class="site-wrap journey">${header(true)}<main class="result-main recap">
     <div class="result-badge">${image('trophy')}</div><h1>十二座花园都练完啦！</h1>
     <p>完成 ${lastLevel} 关 · 见过 ${progress.seen.length} 个词 · 点亮 ${leafCount()} 片金叶</p>
+    ${cycleMeter()}
     <div class="album">${chapters.map(theme => image(theme)).join('')}</div>
     <h2>${mistakes.length ? '易错词 · 点一点，再听听' : '暂时没有易错词'}</h2>
     <div class="practiced-words">${mistakes.slice(0, 5).map(w => `<button class="word-chip" data-action="word-audio" data-id="${w.id}">${wordImage(w)}${w.english}${soundIcon}</button>`).join('')}</div>
@@ -873,7 +883,7 @@ function parent(): void {
   const pair = (id: string) => `<button class="word-chip" data-action="word-audio" data-id="${id}">${wordImage(byId.get(id)!)}${byId.get(id)!.english}${soundIcon}</button>`;
   app.innerHTML = `<div class="site-wrap">${header(true)}<main class="parent-main">
     ${template('parent-summary', {
-      slot, words: today.todayWords, due: today.due,
+      slot, cycle: cycleMeter(), words: today.todayWords, due: today.due,
       today: today.todayAttempts ? `今天答对 ${today.todayCorrect} / ${today.todayAttempts} 题` : '今天还没有作答',
       delayed: today.delayedAttempts ? `${today.delayedCorrect} / ${today.delayedAttempts}` : '—',
       previous: today.delayedAttempts ? '以前练过的词，今天仅计第一次作答' : '今天还没练到以前答过的词',

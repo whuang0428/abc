@@ -1,6 +1,6 @@
 import { LESSON_SIZE, type Level, type Word } from './content.ts';
 import type { Progress } from './progress.ts';
-import { carriedReviews, eligibleReviewWords, localDay, reviewDue } from './progress.ts';
+import { carriedReviews, eligibleReviewWords, localDay, reviewDue, reviewCycle, remainingByTheme, COVERAGE_SLOTS, CYCLE_LENGTH } from './progress.ts';
 export { eligibleReviewWords };
 
 export interface Question {
@@ -29,10 +29,10 @@ function reviewPool(words: Word[], progress: Progress, limit: number, now: numbe
   return [...ranked.slice(0, limit - 1), rest.reduce((a, b) => oldest(a, b) <= 0 ? a : b)];
 }
 
-/** Leave four places for neglected words even when many mistakes are outstanding. */
-function finaleWords(eligible: Word[], progress: Progress, now: number): Word[] {
-  // Each eligible theme has at least three words and the last set used only one.
-  const pool = eligible.filter(w => !progress.lastFinale?.includes(w.id));
+/** Protect the eight coverage places before filling the two reinforcement places. */
+function finaleWords(all: Word[], progress: Progress, now: number): Word[] {
+  // In a new cycle the previous set excludes at most one word per theme.
+  const pool = all.filter(w => !progress.lastFinale?.includes(w.id));
   const day = localDay(now), oldest = byPracticeAge(progress);
   const priority = (w: Word) => {
     const s = progress.stats[w.id];
@@ -40,24 +40,36 @@ function finaleWords(eligible: Word[], progress: Progress, now: number): Word[] 
     if (!s || !reviewDue(s, day)) return 0;
     return s.firstCorrect < s.attempts ? 2 : 1;
   };
-  const chosen = new Map<Word['theme'], Word>();
-  function take(words: Word[], limit: number) {
-    for (const word of words) {
-      if (chosen.size >= limit) break;
-      if (!chosen.has(word.theme)) chosen.set(word.theme, word);
-    }
-  }
-  take(pool.sort((a, b) => priority(b) - priority(a) || oldest(a, b)), LESSON_SIZE - 4);
-  take(pool.sort(oldest), LESSON_SIZE);
-  return [...chosen.values()];
+  const { covered, rounds } = reviewCycle(progress, true);
+  const remaining = remainingByTheme(covered);
+  const misses = (w: Word) => {
+    const s = progress.stats[w.id];
+    return s?.needsReview ? s.attempts - s.firstCorrect : 0;
+  };
+  const ranked = pool.sort((a, b) => priority(b) - priority(a) || misses(b) - misses(a) || oldest(a, b));
+  const onePerTheme = (words: Word[]) => words.filter((w, i) => words.findIndex(v => v.theme === w.theme) === i);
+  const focus = onePerTheme(ranked);
+  const bonus = LESSON_SIZE - COVERAGE_SLOTS;
+  const required = (w: Word) => remaining.get(w.theme) === CYCLE_LENGTH - rounds;
+  const preferred = focus.filter(w => !required(w)).slice(0, bonus);
+  // A theme with as many words left as rounds must appear in every remaining
+  // round. Otherwise leave the highest-priority themes free for reinforcement.
+  const order = (w: Word) => required(w) ? 0
+    : preferred.some(v => v.theme === w.theme) ? 2 : 1;
+  const unseen = pool.filter(w => !covered.has(w.id));
+  const core = onePerTheme(unseen.sort((a, b) => order(a) - order(b) ||
+    remaining.get(b.theme)! - remaining.get(a.theme)! || oldest(a, b))).slice(0, COVERAGE_SLOTS);
+  const extra = focus.filter(w => !core.some(v => v.theme === w.theme)).slice(0, bonus);
+  // Near the end some themes have no unseen words. Fill spare slots by age.
+  return onePerTheme([...extra, ...core, ...pool.sort(oldest)]).slice(0, LESSON_SIZE);
 }
 
 export function selectLessonWords(level: Level, all: Word[], progress: Progress, now = Date.now()): Word[] {
   const core = all.filter(w => level.wordIds.includes(w.id));
   const count = LESSON_SIZE - core.length;
   if (!count) return core;
+  if (!level.wordIds.length) return finaleWords(all, progress, now);
   const eligible = eligibleReviewWords(all, progress);
-  if (!level.wordIds.length) return finaleWords(eligible, progress, now);
   // A replay of the first two lessons must also fit the offline pack.
   const pool = all.filter(w => !level.wordIds.includes(w.id) &&
     (level.id <= 2 ? w.theme === 'animals' : w.theme === level.theme));
