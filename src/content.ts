@@ -55,7 +55,7 @@ export const PRESSURE_LEVELS: Pick<Level, 'rows' | 'totalZombies' | 'spawnInterv
 
 export const LESSON_SIZE = 10;
 
-/** Keep the original five-word units for saves that have already started the old second lesson. */
+/** Keep the original five-word units for saves that have already completed the old second lesson. */
 export const LEGACY_LEVELS: Level[] = LEVEL_TITLES.map((title, index) => ({
   id: index + 1,
   title,

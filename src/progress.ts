@@ -45,7 +45,7 @@ export interface Progress {
   version: 2;
   completed: number[];
   mixedLessons?: true;
-  /** Older five-word lessons have no snapshot and retain their original targets. */
+  /** Older five-word lessons have no snapshot. */
   pendingLesson?: { level: number; words: string[]; targets?: string[] };
   seen: string[];
   stats: Record<string, WordStat>;
@@ -158,13 +158,18 @@ export function eligibleReviewWords(all: Word[], progress: Progress): Word[] {
   return seen.filter(w => (counts.get(w.theme) ?? 0) >= 3);
 }
 
-// The old second lesson taught animals. Once it has started, moving the
-// remaining units forward would skip a group of five, so keep that route.
+// Only players who already passed the animal-only second lesson need the
+// old third lesson to avoid missing the first five fruits.
 export function levelsFor(p: Progress): Level[] {
-  if (p.mixedLessons || !p.completed.length ||
-    (p.completed.length === 1 && !p.pendingLesson && LEVELS[0].wordIds.every(id => p.stats[id]?.attempts)) ||
+  if (p.mixedLessons || p.completed.length < 2 ||
     (p.completed.length === LEVELS.length && p.seen.length === WORDS.length)) return LEVELS;
   return LEGACY_LEVELS;
+}
+
+// Read the original snapshot without rewriting it or marking any fruit seen.
+export function carriedReviews(p: Progress): string[] {
+  return !p.mixedLessons && p.pendingLesson?.level === 2
+    ? p.pendingLesson.words.slice(0, LESSON_SIZE - LEVELS[1].wordIds.length) : [];
 }
 
 export function lessonTargets(pending: NonNullable<Progress['pendingLesson']>): string[] {
@@ -187,7 +192,8 @@ export function validProgress(value: unknown, ids: Set<string>): value is Progre
   if (p.mixedLessons !== undefined && p.mixedLessons !== true) return false;
   const pending = p.pendingLesson;
   if (pending !== undefined) {
-    const lesson = levelsFor(p)[p.completed.length];
+    // Validate the saved course before projecting a different lesson for play.
+    const lesson = (p.mixedLessons ? LEVELS : LEGACY_LEVELS)[p.completed.length];
     if (!pending || !lesson || pending.level !== lesson.id ||
       (pending.targets !== undefined && !validTargets(p, lesson, pending.targets))) return false;
     const targets = lessonTargets(pending);
@@ -455,17 +461,17 @@ export function completeLevel(progress: Progress, id: number): void {
 
 /** Called after a submitted answer in the current campaign lesson or its makeup. */
 export function recordLessonWord(progress: Progress, level: number, id: string, targets?: string[]): void {
-  // An older player may answer the last unpractised animal in this very
-  // submission. In that case the already chosen animal lesson still wins.
-  const oldSecond = level === 2 && !progress.mixedLessons && Array.isArray(targets) &&
-    targets.every(word => LEVELS[0].wordIds.includes(word));
-  const levels = oldSecond ? LEGACY_LEVELS : levelsFor(progress);
+  const levels = levelsFor(progress);
   const lesson = levels[progress.completed.length];
   if (!lesson || lesson.id !== level || !progress.stats[id]?.attempts) return;
   let pending = progress.pendingLesson;
-  if (!pending) {
+  const carried = level === 2 ? carriedReviews(progress) : [];
+  if (!pending || carried.length) {
+    // Switch only on a real answer to the new lesson, after its cards have
+    // played. Keep all statistics, even for answers beyond the five credits.
+    if (carried.length && !carried.every(word => targets?.includes(word))) return;
     if (targets !== undefined && !validTargets(progress, lesson, targets)) return;
-    pending = { level, words: [] };
+    pending = { level, words: carried };
     if (targets) pending.targets = [...targets];
   }
   const required = lessonTargets(pending);

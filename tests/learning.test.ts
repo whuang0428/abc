@@ -324,17 +324,37 @@ test('invalid pending lessons cannot fabricate progress or overwrite the saved r
   assert.equal(validProgress({ ...freshProgress(), seen: ['cat'], pendingLesson: { level: 1, words: ['cat'] } }, ids), false);
 });
 
-test('playing the last unseen animal in the old second lesson never changes its targets mid-answer', () => {
+test('only completed old second lessons keep the old fruit sequence', () => {
   const p = freshProgress();
   delete p.mixedLessons;
   p.completed = [1];
-  LEVELS[0].wordIds.slice(0, 9).forEach(id => recordFirstChoice(p, id, true));
-  const targets = selectLessonWords(levelsFor(p)[1], WORDS, p).map(w => w.id);
-  recordFirstChoice(p, 'panda', false);
-  recordLessonWord(p, 2, 'panda', targets);
-  assert.deepEqual(p.pendingLesson, { level: 2, words: ['panda'], targets });
+  LEGACY_LEVELS[0].wordIds.forEach(id => recordFirstChoice(p, id, true));
+  const targets = selectLessonWords(levelsFor(p)[1], WORDS, p);
+  assert.deepEqual(targets.slice(0, 5).map(w => w.id), LEVELS[1].wordIds);
+  assert.deepEqual(targets.slice(5).map(w => w.id), LEGACY_LEVELS[1].wordIds);
+  assert.deepEqual(new Set([...p.seen, ...targets.map(w => w.id)]), new Set(WORDS.slice(0, 15).map(w => w.id)));
+  p.completed.push(2);
   assert.equal(levelsFor(p), LEGACY_LEVELS);
+  assert.deepEqual(levelsFor(p)[2].wordIds, LEVELS[1].wordIds);
+});
+
+test('invalid animal snapshots cannot acquire credit or replace an old second lesson', () => {
+  const p = freshProgress();
+  delete p.mixedLessons;
+  p.completed = [1];
+  p.seen = WORDS.slice(0, 15).map(w => w.id);
+  recordFirstChoice(p, 'panda', false);
+  p.pendingLesson = { level: 2, words: ['panda'], targets: LEVELS[0].wordIds };
   assert.ok(validProgress(p, ids));
+  for (const words of [['panda', 'panda'], ['apple'], ['dog']]) {
+    assert.equal(validProgress({ ...p, pendingLesson: { ...p.pendingLesson, words } }, ids), false);
+  }
+  const original = structuredClone(p.pendingLesson);
+  recordFirstChoice(p, 'apple', true);
+  recordLessonWord(p, 2, 'apple', [...LEVELS[1].wordIds, ...LEGACY_LEVELS[0].wordIds]);
+  assert.deepEqual(p.pendingLesson, original);
+  assert.equal(p.mixedLessons, undefined);
+  assert.equal(validProgress({ ...p, pendingLesson: { ...original, targets: [...LEVELS[1].wordIds, ...LEGACY_LEVELS[1].wordIds] } }, ids), false);
 });
 
 test('the finale selects one word per theme, keeps mistakes and rejects a single-theme snapshot', () => {

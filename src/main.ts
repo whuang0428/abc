@@ -15,7 +15,7 @@ import type { BattleRenderer } from './renderer.ts';
 import { BATTLE_ART, gardenFile, preloadImages } from './assets.ts';
 import { QuestionDeck, selectLessonWords, selectReviewWords, eligibleReviewWords, selectDailyWords, selectErrorWords } from './questions.ts';
 import type { Question } from './questions.ts';
-import { freshProgress, levelsFor, lessonTargets, loadProgress, saveProgress, markSeen, recordFirstChoice, recordLessonWord, growthStage, studySummary, trendSummary, beginChoice, markExposure, firstChoiceSummary } from './progress.ts';
+import { freshProgress, levelsFor, carriedReviews, lessonTargets, loadProgress, saveProgress, markSeen, recordFirstChoice, recordLessonWord, growthStage, studySummary, trendSummary, beginChoice, markExposure, firstChoiceSummary } from './progress.ts';
 import type { Progress, PracticeMode } from './progress.ts';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
@@ -227,8 +227,11 @@ function home(): void {
   const offlineDone = offline && progress.completed.includes(2);
   const practiceSize = Math.min(5, eligibleReviewWords(available(), progress).length);
   const pending = progress.pendingLesson;
-  const goal = pending ? lessonTargets(pending).length : LESSON_SIZE;
-  const destination = pending && !offlineDone
+  const credit = carriedReviews(progress).length;
+  const goal = pending && !credit ? lessonTargets(pending).length : LESSON_SIZE;
+  const destination = credit
+    ? `<button class="button primary large" data-action="level" data-id="2">第 2 关 · 已练 ${credit}/${goal}，认识水果</button>`
+    : pending && !offlineDone
     ? `<button class="button primary large" data-action="level" data-id="${pending.level}">第 ${pending.level} 关 · 已练 ${pending.words.length}/${goal}，继续练 ${goal - pending.words.length} 个词</button>`
     : offlineDone ? '<button class="button primary large" data-action="level" data-id="1">再玩动物伙伴</button>' : next ? `<button class="button primary large" data-action="level" data-id="${next.id}">${image('seed')} ${progress.completed.length ? '继续冒险 · 第 ' + next.id + ' 关' : '开始守护'}</button>`
     : `<button class="button primary large" data-action="recap">${image('trophy')}花园回顾</button>`;
@@ -273,7 +276,7 @@ async function openLevel(id: number, review = false, slow = false, mode: typeof 
     return prepareBattle();
   }
   const pending = progress.pendingLesson;
-  if (mode === 'full' && pending?.level === id) {
+  if (mode === 'full' && pending?.level === id && !carriedReviews(progress).length) {
     lessonWords = lessonTargets(pending).map(key => byId.get(key)!);
     currentWords = lessonWords.filter(word => !pending.words.includes(word.id));
     return startPractice('mixed', 'lesson');
@@ -296,10 +299,14 @@ function speedChoices(): string {
 
 function renderLearn(): void {
   const word = currentWords[learnIndex];
+  const credit = currentLevel.id === 2 ? carriedReviews(progress).length : 0;
+  const note = credit ? `已复习 ${credit} 个动物词，这次还练 ${LESSON_SIZE - credit} 个词`
+    : currentWords.length === LESSON_SIZE ? '学习时没有僵尸，可以慢慢听'
+    : `${currentWords.length} 个${progress.completed.includes(currentLevel.id) ? '重点词' : '新词'}，穿插 ${LESSON_SIZE - currentWords.length} 个复习词`;
   expose([word.id]);
   learnReady = false;
   const currentToken = ++token;
-  app.innerHTML = `<div class="site-wrap journey" ${scenery()}>${header(true)}<main class="learn-main"><div class="learn-heading"><span class="eyebrow">${currentLevel.title}</span><h1>${progress.completed.includes(currentLevel.id) ? '再听一遍本关单词' : '认识本关单词'}</h1><p>${currentWords.length === LESSON_SIZE ? '学习时没有僵尸，可以慢慢听' : `${currentWords.length} 个${progress.completed.includes(currentLevel.id) ? '重点词' : '新词'}，穿插 ${LESSON_SIZE - currentWords.length} 个复习词`}</p></div><div class="learn-card theme-${word.theme}"><div class="learn-picture">${wordImage(word, '', word.chinese)}<span class="word-number">${String(learnIndex + 1).padStart(2, '0')} / ${String(currentWords.length).padStart(2, '0')}</span></div><div class="learn-copy"><span class="eyebrow">${themeNames[word.theme]}</span><h2>${word.english}</h2><p class="ipa">${word.ipa}</p><p class="translation">${word.chinese}</p><button class="button listen" data-action="learn-audio">${soundIcon} 再听一遍</button><span class="audio-status" id="learn-status">正在准备声音…</span></div></div><div class="learn-navigation">
+  app.innerHTML = `<div class="site-wrap journey" ${scenery()}>${header(true)}<main class="learn-main"><div class="learn-heading"><span class="eyebrow">${currentLevel.title}</span><h1>${progress.completed.includes(currentLevel.id) ? '再听一遍本关单词' : '认识本关单词'}</h1><p>${note}</p></div><div class="learn-card theme-${word.theme}"><div class="learn-picture">${wordImage(word, '', word.chinese)}<span class="word-number">${String(learnIndex + 1).padStart(2, '0')} / ${String(currentWords.length).padStart(2, '0')}</span></div><div class="learn-copy"><span class="eyebrow">${themeNames[word.theme]}</span><h2>${word.english}</h2><p class="ipa">${word.ipa}</p><p class="translation">${word.chinese}</p><button class="button listen" data-action="learn-audio">${soundIcon} 再听一遍</button><span class="audio-status" id="learn-status">正在准备声音…</span></div></div><div class="learn-navigation">
     ${learnIndex === currentWords.length - 1 ? speedChoices() : `<div class="learning-dots">${currentWords.map((_, i) => `<span class="${i === learnIndex ? 'current' : i < learnIndex ? 'done' : ''}"></span>`).join('')}</div>`}
     <button class="button primary" data-action="learn-next" disabled id="learn-next">${learnIndex === currentWords.length - 1 ? '去守护花园' : '认识下一个'}</button></div></main>${footer()}</div>`;
   void Promise.all([preloadImages([picture(word)]), audio.say(word)]).then(([, completed]) => {
@@ -342,6 +349,11 @@ async function prepareBattle(): Promise<void> {
   if (outsidePack(currentWords)) return;
   createBattle();
   deck = new QuestionDeck(currentWords, available(), progress);
+  if (campaign() && currentLevel.id === 2) {
+    const answered = new Set(carriedReviews(progress));
+    currentWords = lessonWords.filter(w => !answered.has(w.id));
+    deck.prioritizeMissed(answered);
+  }
   lastTip = ''; questionReady = false; feedbackRemaining = 0;
   renderBattle();
   const currentToken = token;
@@ -433,9 +445,10 @@ function setGuide(show: boolean): void {
 
 function showLessonCount(): void {
   if (!campaign()) return;
-  const n = session.words.size;
-  document.querySelector('#wave-label')!.textContent = `已练 ${n}/${currentWords.length}`;
-  document.querySelector<HTMLElement>('#wave-fill')!.style.width = `${100 * n / currentWords.length}%`;
+  const total = lessonWords.length;
+  const n = total - currentWords.length + session.words.size;
+  document.querySelector('#wave-label')!.textContent = `已练 ${n}/${total}`;
+  document.querySelector<HTMLElement>('#wave-fill')!.style.width = `${100 * n / total}%`;
 }
 
 function drawBattle(): void {

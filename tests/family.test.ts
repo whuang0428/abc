@@ -222,7 +222,7 @@ test('a ten-animal first lesson in an old backup goes straight to fruit and pins
   assert.equal(levelsFor(restored)[2].wordIds[0], 'mango');
 });
 
-test('older five- and ten-word animal lessons resume unchanged and never skip the first five fruits', () => {
+test('an old second lesson backup credits its animal answers without changing the original or skipping fruit', () => {
   for (const size of [5, 10]) {
     const p = freshProgress();
     delete p.mixedLessons;
@@ -237,13 +237,21 @@ test('older five- and ten-word animal lessons resume unchanged and never skip th
     assert.ok(previewBackup(exportBackup(p, 1), ids, port)!.commit());
     const restored = loadProgress(port, ids).progress;
     assert.deepEqual(restored, p);
-    assert.equal(levelsFor(restored), LEGACY_LEVELS);
-    for (const id of targets.slice(1)) {
+    assert.equal(levelsFor(restored), LEVELS);
+    const mixed = selectLessonWords(levelsFor(restored)[1], WORDS, restored).map(w => w.id);
+    assert.deepEqual(mixed.slice(0, 5), LEVELS[1].wordIds);
+    assert.ok(mixed.slice(5).includes('cow'));
+    if (size === 5) assert.deepEqual(new Set(mixed.slice(5)), new Set(targets));
+    assert.deepEqual(restored, p, 'Selecting fruit does not reveal it or mutate any history');
+    mixed.forEach(id => markSeen(restored, id));
+    for (const id of mixed.filter(id => id !== 'cow')) {
       recordFirstChoice(restored, id, true);
-      recordLessonWord(restored, 2, id, targets);
+      recordLessonWord(restored, 2, id, mixed);
+      assert.ok(saveProgress(port, restored));
+      assert.deepEqual(loadProgress(port, ids).progress, restored);
     }
     assert.deepEqual(restored.completed, [1, 2]);
-    assert.equal(restored.stats.cow.needsReview, true);
-    assert.deepEqual(levelsFor(restored)[2].wordIds, LEVELS[1].wordIds);
+    assert.deepEqual(restored.stats.cow, p.stats.cow);
+    assert.equal(levelsFor(restored)[2].wordIds[0], 'mango');
   }
 });

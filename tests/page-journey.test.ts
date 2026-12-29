@@ -129,6 +129,75 @@ for (const levelId of [1, 2, 3]) {
   });
 }
 
+for (const count of [1, 3, 5, 9]) {
+  test(`old second lesson with ${count} submitted animals starts at fruit and never asks those animals again`, async () => {
+    const p = freshProgress();
+    delete p.mixedLessons;
+    p.completed = [1];
+    p.tutorialDone = true;
+    p.seen = [...LEVELS[0].wordIds];
+    for (const id of p.seen) recordFirstChoice(p, id, id !== 'panda');
+    const words = ['horse', 'dog', 'cow', 'rabbit', 'sheep', 'fish', 'pig', 'cat', 'duck'].slice(0, count);
+    for (const id of words) recordFirstChoice(p, id, id !== 'horse', Date.now(), id === 'horse' ? 'cat' : undefined);
+    p.pendingLesson = { level: 2, words, targets: [...p.seen] };
+    const ids = new Set(WORDS.map(w => w.id));
+    const credit = Math.min(count, 5);
+    const first = createHarness(undefined, p);
+    assert.ok(first.document.app.innerHTML.includes(`第 2 关 · 已练 ${credit}/10，认识水果`));
+    assert.match(first.document.app.innerHTML, /水果篮子/);
+    assert.deepEqual(first.api.state().progress, p);
+    await first.api.openLevel(2);
+    assert.equal(first.api.audio.spoken[0], 'apple');
+    first.api.audio.finish(); await flush();
+    first.api.home();
+    const partial = loadProgress(first.localStorage, ids).progress;
+    assert.deepEqual(partial.seen, [...p.seen, 'apple']);
+    assert.deepEqual(partial.stats, p.stats);
+    assert.deepEqual(partial.pendingLesson, p.pendingLesson);
+
+    const h = createHarness(undefined, partial, 190 + count);
+    await h.prepareBattle(2);
+    assert.deepEqual(h.api.audio.spoken, LEVELS[1].wordIds);
+    assert.equal(h.document.ids.get('wave-label')!.textContent, `已练 ${credit}/10`);
+    h.api.begin();
+    const answered = new Set<string>();
+    for (let i = credit; i < 10; i++) {
+      h.waitForQuestion();
+      const q = h.api.state().question!;
+      if (i === credit) assert.equal(q.word.theme, 'fruit');
+      assert.ok(!words.includes(q.word.id) && !answered.has(q.word.id));
+      answered.add(q.word.id);
+      h.api.audio.finish(); await flush();
+      h.document.click('answer', q.word.id); await flush();
+      const loaded = loadProgress(h.localStorage, ids);
+      assert.equal(loaded.status, 'ok');
+      assert.equal(loaded.progress.mixedLessons, true);
+      for (const id of words) assert.deepEqual(loaded.progress.stats[id], p.stats[id]);
+      assert.equal(h.document.ids.get('wave-label')!.textContent, `已练 ${i + 1}/10`);
+      if (i < 9) {
+        assert.deepEqual(loaded.progress.pendingLesson?.words, [...words.slice(0, credit), ...answered]);
+        if (i === credit) {
+          const resumed = createHarness(undefined, loaded.progress);
+          await resumed.api.openLevel(2);
+          assert.equal(resumed.api.state().view, 'practice');
+          assert.ok(!loaded.progress.pendingLesson!.words.includes(resumed.api.state().question!.word.id));
+        }
+      } else {
+        assert.deepEqual(loaded.progress.completed, [1, 2]);
+        assert.equal(loaded.progress.pendingLesson, undefined);
+      }
+      h.api.audio.finish(); await flush();
+    }
+    assert.ok(LEVELS[1].wordIds.every(id => answered.has(id)));
+    assert.equal(answered.size, 10 - credit);
+    h.frames(50); await flush();
+    assert.equal(h.api.state().view, 'result');
+    assert.match(h.document.app.innerHTML, /坚果守卫已加入花园/);
+    await h.api.openLevel(3);
+    assert.equal(h.api.audio.spoken.at(-1), 'mango');
+  });
+}
+
 test('review words include earlier mistakes and stay fixed after an interruption', async () => {
   const p = freshProgress();
   p.completed = [1, 2];

@@ -1,6 +1,6 @@
 import { LESSON_SIZE, type Level, type Word } from './content.ts';
 import type { Progress } from './progress.ts';
-import { eligibleReviewWords, localDay, reviewDue } from './progress.ts';
+import { carriedReviews, eligibleReviewWords, localDay, reviewDue } from './progress.ts';
 export { eligibleReviewWords };
 
 export interface Question {
@@ -40,7 +40,14 @@ export function selectLessonWords(level: Level, all: Word[], progress: Progress,
   const pool = all.filter(w => !level.wordIds.includes(w.id) &&
     (level.id <= 2 ? w.theme === 'animals' : w.theme === level.theme));
   const previous = eligible.filter(w => !level.wordIds.includes(w.id) && (level.id > 2 || w.theme === 'animals'));
-  const review = reviewPool(previous, progress, count, now);
+  const answered = level.id === 2 ? carriedReviews(progress) : [];
+  const credited = pool.filter(w => answered.includes(w.id));
+  // In the earliest five-word course some animals were never introduced.
+  // Include those missing words here so that advancing to fruit cannot skip them.
+  const untried = level.id === 2 && !progress.mixedLessons && progress.completed.length === 1
+    ? pool.filter(w => !progress.stats[w.id]?.attempts) : [];
+  const fixed = [...credited, ...untried].slice(0, count);
+  const review = [...fixed, ...reviewPool(previous.filter(w => !fixed.includes(w)), progress, count - fixed.length, now)];
   // Older profiles may have unlocked levels with a sparse word history.
   return [...core, ...review, ...pool.filter(w => !review.includes(w)).slice(0, count - review.length)];
 }
