@@ -1,6 +1,6 @@
 import { LESSON_SIZE, type Level, type Word } from './content.ts';
 import type { Progress } from './progress.ts';
-import { carriedReviews, eligibleReviewWords, localDay, reviewDue, reviewCycle, remainingByTheme, COVERAGE_SLOTS, CYCLE_LENGTH } from './progress.ts';
+import { carriedReviews, eligibleReviewWords, localDay, reviewDue, reviewCycle, currentCycle, remainingByTheme, COVERAGE_SLOTS, CYCLE_LENGTH } from './progress.ts';
 export { eligibleReviewWords };
 
 export interface Question {
@@ -44,7 +44,7 @@ function finaleWords(all: Word[], progress: Progress, now: number): Word[] {
   const remaining = remainingByTheme(covered);
   const misses = (w: Word) => {
     const s = progress.stats[w.id];
-    return s?.needsReview ? s.attempts - s.firstCorrect : 0;
+    return s?.needsReview ? mistakes(progress, w) : 0;
   };
   const ranked = pool.sort((a, b) => priority(b) - priority(a) || misses(b) - misses(a) || oldest(a, b));
   const onePerTheme = (words: Word[]) => words.filter((w, i) => words.findIndex(v => v.theme === w.theme) === i);
@@ -100,6 +100,22 @@ export function selectDailyWords(all: Word[], progress: Progress, now = Date.now
   const once = eligible.filter(w => stats[w.id]?.daily?.sample?.days === 1 && reviewDue(stats[w.id], day))
     .sort((a, b) => stats[a.id].lastPracticed - stats[b.id].lastPracticed);
   return [...new Set([...queue.slice(0, reserved), ...once, ...queue])].slice(0, 5);
+}
+
+export function mistakes(p: Progress, word: Word): number {
+  const stat = p.stats[word.id];
+  return stat ? stat.attempts - stat.firstCorrect : 0;
+}
+
+export function focusLists(all: Word[], p: Progress) {
+  const eligible = eligibleReviewWords(all, p);
+  const { covered } = currentCycle(p);
+  const oldest = byPracticeAge(p);
+  const missing = eligible.filter(w => !covered.has(w.id)).sort(oldest);
+  const errors = eligible.filter(w => mistakes(p, w) >= 2).sort((a, b) =>
+    Number(p.stats[b.id].needsReview) - Number(p.stats[a.id].needsReview) ||
+    mistakes(p, b) - mistakes(p, a) || oldest(a, b));
+  return { missing, errors };
 }
 
 export function selectErrorWords(all: Word[], progress: Progress): Word[] {

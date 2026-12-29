@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import {
   freshProgress, markSeen, recordFirstChoice, recordLessonWord, recordAssistedCompletion, completeLevel,
   loadProgress, saveProgress, validProgress, STORAGE_KEY, LEGACY_STORAGE_KEY,
-  growthStage, studySummary, localDay, levelsFor,
+  growthStage, studySummary, localDay, levelsFor, currentCycle,
 } from '../src/progress.ts';
-import { QuestionDeck, eligibleReviewWords, selectLessonWords, selectReviewWords } from '../src/questions.ts';
+import { QuestionDeck, focusLists, eligibleReviewWords, selectLessonWords, selectReviewWords } from '../src/questions.ts';
 import { WORDS, LEVELS, LEGACY_LEVELS, LESSON_SIZE, THEMES } from '../src/content.ts';
 import { existsSync, readFileSync } from 'node:fs';
 
@@ -356,6 +356,53 @@ test('invalid animal snapshots cannot acquire credit or replace an old second le
   assert.deepEqual(p.pendingLesson, original);
   assert.equal(p.mixedLessons, undefined);
   assert.equal(validProgress({ ...p, pendingLesson: { ...original, targets: [...LEVELS[1].wordIds, ...LEGACY_LEVELS[1].wordIds] } }, ids), false);
+});
+
+test('focus lists include only playable words, oldest first, and count first-choice errors across days', () => {
+  const p = freshProgress();
+  const today = Date.now();
+  const yesterday = today - 86_400_000;
+  for (const id of ['dog', 'cat', 'apple', 'fish']) recordFirstChoice(p, id, false, yesterday);
+  for (const id of ['cat', 'apple', 'dog', 'dog']) recordFirstChoice(p, id, false, today);
+  p.focusWords = ['dog'];
+  const { missing, errors } = focusLists(WORDS, p);
+  assert.deepEqual(missing.map(w => w.id), ['fish', 'cat']);
+  assert.deepEqual(errors.map(w => w.id), ['dog', 'cat']);
+  assert.deepEqual(currentCycle(p, true).covered, new Set(['dog']));
+  assert.ok(validProgress(p, ids));
+  for (const focusWords of ['cat', null, ['egg'], ['cat', 'cat'], ['unknown']]) {
+    assert.equal(validProgress({ ...p, focusWords }, ids), false);
+  }
+});
+
+test('focused words count once without replacing any of the 120 scheduled reviews or leaking into a new cycle', () => {
+  const p = freshProgress();
+  p.completed = LEVELS.slice(0, -1).map(l => l.id);
+  for (const id of ids) recordFirstChoice(p, id, true);
+  p.focusWords = [...ids].slice(0, 45);
+  const answered = new Set<string>();
+  for (let round = 1; round <= 15; round++) {
+    const targets = selectLessonWords(LEVELS[23], WORDS, p).map(w => w.id);
+    for (const id of targets) {
+      recordFirstChoice(p, id, true);
+      recordLessonWord(p, 24, id, targets);
+      answered.add(id);
+    }
+    assert.deepEqual(currentCycle(p).covered, new Set([...answered, ...p.focusWords]));
+    assert.equal(currentCycle(p).rounds, round);
+    assert.ok(validProgress(p, ids));
+  }
+  assert.deepEqual(answered, ids);
+  assert.equal(currentCycle(p, true).covered.size, 0);
+  assert.equal(focusLists(WORDS, p).missing.length, 0);
+  const next = selectLessonWords(LEVELS[23], WORDS, p).map(w => w.id);
+  recordFirstChoice(p, next[0], false);
+  recordLessonWord(p, 24, next[0], next);
+  assert.equal(p.focusWords, undefined);
+  p.focusWords = [next[1]];
+  assert.deepEqual(currentCycle(p, true), { number: 2, rounds: 0, covered: new Set(next.slice(0, 2)) });
+  assert.equal(focusLists(WORDS, p).missing.length, 118);
+  assert.ok(validProgress(p, ids));
 });
 
 test('the finale selects one word per theme, keeps mistakes and rejects a single-theme snapshot', () => {

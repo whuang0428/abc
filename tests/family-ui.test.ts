@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHarness, flush } from './helpers/game-harness.ts';
-import { beginChoice, freshProgress, recordFirstChoice, STORAGE_KEY } from '../src/progress.ts';
+import { beginChoice, freshProgress, loadProgress, recordFirstChoice, recordLessonWord, STORAGE_KEY } from '../src/progress.ts';
 import { exportBackup, profileStorage } from '../src/family.ts';
 import { WORDS } from '../src/content.ts';
 
@@ -147,6 +147,7 @@ test('offline menus and battle decks stay inside the first 15 words, reconnect k
   h.document.click('parent');
   assert.equal(h.document.actions.has('phrase'), false);
   assert.deepEqual(h.document.querySelectorAll('.table-word').map(c => c.dataset.id), packed);
+  assert.deepEqual(h.document.querySelectorAll('.focus-word').map(c => c.dataset.id), packed);
   h.document.click('home');
   await h.startBattle(2);
   const targets = h.api.state().deck!.targetWords;
@@ -217,4 +218,111 @@ test('trend bars need evidence per mode, a slow-speed suggestion stays optional 
   await h.prepareBattle();
   assert.doesNotMatch(h.document.app.innerHTML, /试试「慢一点」/);
   assert.equal(h.api.state().battle!.state.slow, false);
+});
+
+function focusProfile(errors: string[]) {
+  const p = freshProgress();
+  p.completed = Array.from({ length: 23 }, (_, i) => i + 1);
+  for (const word of WORDS) recordFirstChoice(p, word.id, true);
+  const targets = (offset: number) => WORDS.filter((_, i) => i % 10 === offset).slice(0, 10).map(w => w.id);
+  const first = targets(9);
+  for (const id of first) {
+    recordFirstChoice(p, id, true);
+    recordLessonWord(p, 24, id, first);
+  }
+  // Both cat and red are still outstanding in the saved replay.
+  recordFirstChoice(p, 'apple', true);
+  recordLessonWord(p, 24, 'apple', targets(0));
+  recordFirstChoice(p, 'dog', false); // A single miss does not qualify for repeated-error practice.
+  for (const id of errors) {
+    recordFirstChoice(p, id, false);
+    recordFirstChoice(p, id, false);
+  }
+  if (errors.includes('red')) {
+    // Two later successes clear the current review flag, but both misses still count.
+    for (const id of ['green', 'blue', 'red', 'green', 'blue', 'red', 'cat']) recordFirstChoice(p, id, true);
+    assert.equal(p.stats.red.needsReview, false);
+  }
+  return p;
+}
+
+function checkFocusSave(h: Harness, initial: ReturnType<typeof focusProfile>, answered: Set<string>) {
+  assert.equal(h.api.state().view, 'parent');
+  assert.ok(h.document.app.innerHTML.includes(`已练 ${11 + answered.size}/120 词`));
+  assert.match(h.document.app.innerHTML, /已完成 1\/15 场/);
+  const { progress, status } = loadProgress(h.localStorage, new Set(WORDS.map(w => w.id)));
+  assert.equal(status, 'ok');
+  assert.deepEqual(progress.completed, initial.completed);
+  assert.deepEqual(progress.pendingLesson, initial.pendingLesson);
+  assert.deepEqual(progress.lastFinale, initial.lastFinale);
+  assert.equal(progress.finale?.rounds, 1);
+  assert.deepEqual(new Set(progress.focusWords), answered);
+  return progress;
+}
+
+for (const { group, errors } of [
+  { group: 'cat', errors: ['cat', 'red'] },
+  { group: 'missing', errors: ['cat'] },
+  { group: 'errors', errors: ['cat'] },
+  { group: 'errors', errors: ['cat', 'red'] },
+]) test(`parent practice for ${group} preserves the unfinished finale (repeated misses on ${errors.join(', ')})`, async () => {
+  const initial = focusProfile(errors);
+  assert.equal(initial.finale?.rounds, 1);
+  assert.deepEqual(initial.pendingLesson?.words, ['apple']);
+  const h = createHarness(undefined, initial);
+  h.document.click('parent');
+  h.document.click('focus', group);
+  const count = group === 'missing' ? 5 : group === 'errors' ? errors.length : 1;
+  const answered = new Set<string>();
+  for (let i = 0; i < count; i++) {
+    assert.equal(h.api.state().view, 'practice');
+    assert.equal(h.api.state().battle, null);
+    assert.ok(h.document.querySelector('.target-picture'));
+    h.api.audio.finish(); await flush();
+    const q = h.api.state().question!;
+    assert.equal(q.options.length, 3);
+    answered.add(q.word.id);
+    h.document.click('answer', q.word.id);
+    h.api.audio.finish(); await flush();
+    h.document.click('practice-next');
+  }
+  assert.equal(h.api.state().view, 'result');
+  assert.equal(answered.size, count);
+  if (group === 'missing') {
+    const covered = new Set([...initial.finale!.words, ...initial.pendingLesson!.words]);
+    for (const id of answered) assert.ok(!covered.has(id));
+  } else assert.deepEqual(answered, new Set(group === 'errors' ? errors : [group]));
+  h.document.click('parent');
+  const saved = checkFocusSave(h, initial, answered);
+  for (const { id } of WORDS) {
+    assert.equal(saved.stats[id].attempts, initial.stats[id].attempts + Number(answered.has(id)), id);
+    assert.equal(saved.stats[id].firstCorrect, initial.stats[id].firstCorrect + Number(answered.has(id)), id);
+  }
+});
+
+test('leaving parent practice counts a wrong answer but not the next prompt or the selected distractor', async () => {
+  const initial = focusProfile(['cat']);
+  const h = createHarness(undefined, initial);
+  h.document.click('parent');
+  h.document.click('focus', 'missing');
+  h.api.audio.finish(); await flush();
+  h.document.click('parent');
+  checkFocusSave(h, initial, new Set());
+
+  h.document.click('focus', 'missing');
+  h.api.audio.finish(); await flush();
+  const { word, options } = h.api.state().question!;
+  h.document.click('answer', options.find(w => w.id !== word.id)!.id);
+  h.api.audio.finish(); await flush();
+  h.frames(31);
+  h.document.click('mistake-continue');
+  h.api.audio.finish(); await flush();
+  assert.notEqual(h.api.state().question!.word.id, word.id);
+  h.document.click('parent');
+  const saved = checkFocusSave(h, initial, new Set([word.id]));
+  assert.equal(saved.stats[word.id].attempts, initial.stats[word.id].attempts + 1);
+  assert.equal(saved.stats[word.id].firstCorrect, initial.stats[word.id].firstCorrect);
+  const reloaded = createHarness(undefined, saved);
+  reloaded.document.click('parent');
+  checkFocusSave(reloaded, initial, new Set([word.id]));
 });

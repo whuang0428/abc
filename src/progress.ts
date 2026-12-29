@@ -51,6 +51,8 @@ export interface Progress {
   lastFinale?: string[];
   /** Total completed reviews and distinct words from the most recent cycle. */
   finale?: { rounds: number; words: string[] };
+  /** Extra answers count on the meter, leaving the 15-round plan independent. */
+  focusWords?: string[];
   seen: string[];
   stats: Record<string, WordStat>;
   seconds: number;
@@ -189,6 +191,18 @@ export function reviewCycle(p: Progress, next = false) {
     covered: new Set(rounds ? p.finale!.words : []) };
 }
 
+// Count only answers already submitted, even when the round has not finished.
+export function currentCycle(p: Progress, start = false) {
+  const pending = p.pendingLesson;
+  const resuming = pending?.level === levelsFor(p).length;
+  const cycle = reviewCycle(p, start || resuming);
+  // At a cycle boundary, a preview of the next round starts at zero.
+  if (start && !resuming && p.finale && !cycle.rounds) return cycle;
+  p.focusWords?.forEach(id => cycle.covered.add(id));
+  if (resuming) pending.words.forEach(id => cycle.covered.add(id));
+  return cycle;
+}
+
 export function remainingByTheme(covered: Set<string>) {
   const counts = new Map<Word['theme'], number>();
   for (const w of WORDS) if (!covered.has(w.id)) counts.set(w.theme, (counts.get(w.theme) ?? 0) + 1);
@@ -233,6 +247,9 @@ export function validProgress(value: unknown, ids: Set<string>): value is Progre
   const course = p.mixedLessons ? LEVELS : LEGACY_COURSE;
   if (p.lastFinale !== undefined && (p.completed.length !== course.length ||
     !validTargets(p, course.at(-1)!, p.lastFinale) || !p.lastFinale.every(id => p.stats[id]?.attempts > 0))) return false;
+  if (p.focusWords !== undefined && (!Array.isArray(p.focusWords) ||
+    new Set(p.focusWords).size !== p.focusWords.length ||
+    !p.focusWords.every(id => ids.has(id) && p.stats[id]?.attempts > 0))) return false;
   const cycle = p.finale;
   if (cycle !== undefined) {
     if (!cycle || !p.lastFinale || !Number.isSafeInteger(cycle.rounds) || cycle.rounds < 1 ||
@@ -526,6 +543,9 @@ export function recordLessonWord(progress: Progress, level: number, id: string, 
   const required = lessonTargets(pending);
   if (pending.level !== level || !required.includes(id) || pending.words.includes(id)) return;
   if (levels === LEVELS && pending.targets) progress.mixedLessons = true;
+  // Opening the next preview alone must not erase the completed cycle.
+  if (!lesson.wordIds.length && !pending.words.length && progress.finale &&
+    progress.finale.rounds % CYCLE_LENGTH === 0) delete progress.focusWords;
   pending.words.push(id);
   if (pending.words.length < required.length) {
     progress.pendingLesson = pending;

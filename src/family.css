@@ -38,6 +38,16 @@
 #preview [data-action=restore] { background: #813827; color: white; border-color: #652711; }
 .trend-grid { margin-block: 18px; }
 .trend-grid > div { padding: 14px; background: #edf2e2; border-radius: 9px; }
+.focus-panel { margin: 24px 0 30px; }
+.focus-panel p { margin-block: 8px 12px; font-size: 15px; line-height: 1.55; color: #476145; }
+.focus-head, .focus-word { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.focus-head { justify-content: space-between; }
+.focus-items { max-height: 260px; overflow-y: auto; }
+.focus-word { width: 100%; text-align: left; background: #fffdf1; min-height: 48px; padding: 8px 12px; border: 1px solid #cedabe; border-radius: 8px; }
+.focus-word + .focus-word { margin-top: 5px; }
+.focus-word:focus-visible { outline-offset: -3px; }
+.focus-word:hover { background: #fff4bf; }
+.focus-word span { margin-left: auto; color: #305637; font-size: 14px; }
 .trend-grid .bar { height: 9px; border-radius: 9px; margin-block: 5px; background: #cedabe; overflow: hidden; }
 .trend-grid i { display: block; height: 100%; background: #647f6a; }
 .trend-grid .bar:last-child i { background: #22603b; }
