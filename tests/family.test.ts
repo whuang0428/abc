@@ -1,0 +1,163 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { BACKUP_LIMIT, exportBackup, previewBackup, profileStorage } from '../src/family.ts';
+import {
+  beginChoice, completeLevel, freshProgress, LEGACY_STORAGE_KEY, loadProgress,
+  recordFirstChoice, recordLessonWord, saveProgress, STORAGE_KEY,
+} from '../src/progress.ts';
+import { WORDS } from '../src/content.ts';
+
+const ids = new Set(WORDS.map(w => w.id));
+function device() {
+  const rows = new Map<string, string>();
+  return {
+    rows,
+    getItem: (key: string) => rows.get(key) ?? null,
+    setItem: (key: string, value: string) => { rows.set(key, value); },
+  };
+}
+
+function sample() {
+  const p = freshProgress();
+  const today = new Date(2026, 5, 5, 12).getTime();
+  recordFirstChoice(p, 'dog', true, today);
+  recordFirstChoice(p, 'cat', false, today, 'dog');
+  const tomorrow = today + 86_400_000;
+  const choice = beginChoice(p, 'cat', 'listen', tomorrow);
+  recordFirstChoice(p, 'cat', true, tomorrow, undefined, choice);
+  completeLevel(p, 1);
+  p.leaves = [1];
+  p.phrases = { attempts: 4, correct: 3 };
+  p.suggestions = true;
+  p.sfx = false;
+  return p;
+}
+
+test('a second child never adopts the first child’s v1 or v2 records, or writes to their keys', () => {
+  const base = device();
+  const legacy = JSON.stringify({ ...freshProgress(), version: 1, completed: [1], seconds: 51 });
+  base.setItem(LEGACY_STORAGE_KEY, legacy);
+  const first = profileStorage(base, 1), second = profileStorage(base, 2);
+  assert.equal(first.key, STORAGE_KEY);
+  assert.notEqual(first.key, second.key);
+  assert.deepEqual(loadProgress(second, ids).progress, freshProgress());
+  assert.equal(base.rows.size, 1);
+  const a = loadProgress(first, ids).progress;
+  assert.equal(a.seconds, 51);
+  const original = base.getItem(first.key);
+  const b = loadProgress(second, ids).progress;
+  assert.deepEqual(b, freshProgress());
+  recordFirstChoice(b, 'dog', true);
+  assert.ok(saveProgress(second, b));
+  assert.equal(base.getItem(first.key), original);
+  completeLevel(a, 2);
+  assert.ok(saveProgress(first, a));
+  assert.equal(base.getItem(LEGACY_STORAGE_KEY), legacy);
+  assert.deepEqual(loadProgress(profileStorage(base, 1), ids).progress, a);
+  assert.deepEqual(loadProgress(profileStorage(base, 2), ids).progress, b);
+});
+
+test('a preview never writes and confirmation restores the validated bytes to the chosen profile only', () => {
+  const base = device();
+  const original = sample();
+  assert.equal(original.history?.length, 1);
+  const backup = exportBackup(original, 1);
+  base.setItem(STORAGE_KEY, JSON.stringify(original));
+  const second = profileStorage(base, 2);
+  loadProgress(second, ids);
+  const preview = previewBackup(backup, ids, second);
+  assert.ok(preview);
+  assert.equal(preview.slot, 1);
+  assert.deepEqual(preview.progress, original);
+  assert.equal(base.rows.size, 1);
+  preview.progress.seen.push('invalid');
+  assert.ok(preview.commit());
+  const restored = loadProgress(second, ids).progress;
+  assert.deepEqual(restored, original);
+  recordFirstChoice(restored, 'rabbit', true);
+  assert.ok(saveProgress(second, restored));
+  assert.equal(base.getItem(STORAGE_KEY), JSON.stringify(original));
+  assert.deepEqual(loadProgress(second, ids).progress, restored);
+  assert.equal(preview.commit(), false);
+});
+
+test('pending campaign words survive a backup and remain isolated from other profiles and stale tabs', () => {
+  const base = device(), first = profileStorage(base, 1), second = profileStorage(base, 2);
+  const current = loadProgress(first, ids).progress;
+  const staleTab = profileStorage(base, 1);
+  const stale = loadProgress(staleTab, ids).progress;
+  recordFirstChoice(current, 'cat', false);
+  recordLessonWord(current, 1, 'cat');
+  assert.ok(saveProgress(first, current));
+  assert.equal(saveProgress(staleTab, stale), false);
+  assert.deepEqual(loadProgress(second, ids).progress, freshProgress());
+  const backup = exportBackup(current, 1);
+  const preview = previewBackup(backup, ids, second);
+  assert.ok(preview?.commit());
+  const restored = loadProgress(second, ids).progress;
+  assert.deepEqual(restored.pendingLesson, { level: 1, words: ['cat'] });
+  recordFirstChoice(restored, 'dog', true);
+  recordLessonWord(restored, 1, 'dog');
+  assert.ok(saveProgress(second, restored));
+  assert.deepEqual(loadProgress(first, ids).progress.pendingLesson?.words, ['cat']);
+  assert.deepEqual(loadProgress(second, ids).progress.pendingLesson?.words, ['cat', 'dog']);
+});
+
+test('invalid, oversized, edited, wrong-version and incompatible backups cannot replace existing progress', () => {
+  const base = device();
+  const target = profileStorage(base, 1);
+  const raw = JSON.stringify(sample());
+  base.setItem(STORAGE_KEY, raw);
+  loadProgress(target, ids);
+  const backup = exportBackup(freshProgress(), 2);
+  for (const input of [
+    'null', '{}', raw, backup.slice(0, -1), ' '.repeat(BACKUP_LIMIT) + backup,
+    backup.replace('"slot":2', '"slot":1'), backup.replace(':backup:1', ':backup:2'),
+    backup.replace('"seconds":0', '"seconds":1'), backup.replace('"checksum":', '"unknown":'),
+    exportBackup({ ...sample(), seen: ['bad-word'] }, 2), exportBackup({ ...sample(), completed: [3] }, 1),
+    exportBackup({ ...sample(), pendingLesson: { level: 1, words: ['cat'] } }, 1),
+    exportBackup({ ...sample(), phrases: { correct: 2, attempts: 1 } }, 1),
+    exportBackup({ ...sample(), history: [[1, 0, 1, 0, 0]] }, 1),
+  ]) {
+    assert.equal(previewBackup(input, ids, target), null);
+    assert.equal(base.getItem(STORAGE_KEY), raw);
+  }
+});
+
+test('changes before or during preview, in this tab or elsewhere, block stale restores', () => {
+  const backup = exportBackup(sample(), 1);
+  for (const when of ['before', 'during', 'local']) {
+    const base = device();
+    const target = profileStorage(base, 2);
+    const p = loadProgress(target, ids).progress;
+    p.seconds++;
+    const raw = JSON.stringify(p);
+    if (when === 'before') base.setItem(target.key, raw);
+    const preview = previewBackup(backup, ids, target);
+    assert.ok(preview);
+    if (when === 'during') base.setItem(target.key, raw);
+    if (when === 'local') assert.ok(saveProgress(target, p));
+    assert.equal(preview.commit(), false);
+    assert.equal(base.getItem(target.key), raw);
+  }
+});
+
+test('a denied read or failed write leaves active progress and the saved file unchanged', () => {
+  for (const failing of ['getItem', 'setItem']) {
+    const base = device();
+    const original = freshProgress();
+    const raw = JSON.stringify(original);
+    base.setItem(STORAGE_KEY, raw);
+    const target = profileStorage(base, 1);
+    assert.equal(previewBackup(exportBackup(sample(), 2), ids, target), null);
+    const loaded = loadProgress(target, ids).progress;
+    const preview = previewBackup(exportBackup(sample(), 2), ids, target);
+    assert.ok(preview);
+    if (failing === 'getItem') base.getItem = () => { throw Error('denied'); };
+    else base.setItem = () => { throw Error('quota'); };
+    assert.equal(preview.commit(), false);
+    assert.deepEqual(loaded, original);
+    assert.equal(base.rows.get(STORAGE_KEY), raw);
+    assert.equal(target.snapshot, raw);
+  }
+});

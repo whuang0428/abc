@@ -62,13 +62,13 @@ test('feedback playback failure actually retries audio when the answer is alread
   assert.equal(api.state().progress.stats[word].attempts, 1);
 });
 
-test('backgrounding the final kill waits for resumed feedback and then completes the level', async () => {
+test('backgrounding a battlefield victory waits for feedback and leaves unanswered words for makeup', async () => {
   const { api, document, frames, startBattle } = createHarness();
   await startBattle();
   // End-of-battle fixture; full spawn/economy journeys are exercised separately.
   const state = api.state().battle!.state;
   state.spawned = state.totalZombies;
-  state.zombies = [{ id: 'last-zombie', row: 0, x: 1, hp: 1, biteElapsed: 0, targetId: null }];
+  state.zombies = [{ id: 'last-zombie', row: state.plants[0].row, x: 2, hp: 1, biteElapsed: 0, targetId: null }];
   const answering = api.answer(api.state().question!.word.id);
   frames(20);
   assert.equal(api.state().battle!.state.phase, 'won');
@@ -84,8 +84,9 @@ test('backgrounding the final kill waits for resumed feedback and then completes
   api.audio.finish(); await resuming;
   frames(20);
   assert.equal(api.state().view, 'result');
-  assert.equal(api.state().battle!.state.shots, 1);
-  assert.equal(api.state().progress.completed.join(','), '1');
+  assert.equal(state.shots, 1);
+  assert.equal(api.state().progress.completed.length, 0);
+  assert.equal(api.state().progress.pendingLesson?.words.length, 1);
 });
 
 test('sound preference updates the learning-page button and saved value immediately', async () => {
@@ -178,25 +179,24 @@ test('another tab changing storage pauses this tab and blocks stale writes', asy
   assert.equal(cleared.raf.size, 0);
 });
 
-test('overlay and portrait input cannot plant behind the blocking notice', async () => {
+test('an overlay, portrait cover or unanswered prompt blocks changes to the priority road', async () => {
   const h = createHarness(); await h.startBattle();
   const state = h.api.state().battle!.state;
-  state.sun = 100;
-  h.document.click('select-plant', 'sunflower');
-  const original = structuredClone(state.plants);
-  h.api.pause(); h.document.click('plant', '0,1');
-  assert.deepEqual(state.plants, original);
-  assert.equal(state.sun, 100);
+  h.api.pause(); h.document.click('lane', '1');
+  assert.equal(state.flagRow, null);
   const resuming = h.api.resume(); await flush(); h.api.audio.finish(); await resuming;
   h.window.innerWidth = 600; h.window.innerHeight = 1024; h.dispatch('resize');
-  h.document.click('plant', '0,1'); h.api.begin();
-  assert.deepEqual(state.plants, original);
+  h.document.click('lane', '1'); h.api.begin();
+  assert.equal(state.flagRow, null);
   h.window.innerWidth = 1024; h.window.innerHeight = 600; h.dispatch('resize');
   assert.equal(state.phase, 'paused', 'Returning to landscape still waits for an explicit resume');
   const resumed = h.api.resume(); await flush(); h.api.audio.finish(); await resumed;
-  h.document.click('plant', '0,1');
-  assert.equal(state.plants.length, 2);
-  assert.equal(state.sun, 50);
+  h.document.click('lane', '1');
+  assert.equal(state.flagRow, null);
+  const answer = h.api.answer(h.api.state().question!.word.id);
+  h.api.audio.finish(); await answer;
+  h.document.click('lane', '1');
+  assert.equal(state.flagRow, 1);
 });
 
 test('a missing lesson picture blocks Next and a successful retry restores the lesson', async () => {
@@ -262,14 +262,13 @@ test('empty-lawn opening collects four suns before the first shooter starts the 
   assert.equal(state.sun, 0); assert.equal(state.ammo, 0); assert.equal(state.plants.length, 0);
   h.api.begin();
   h.frames(10);
-  assert.equal(state.sun, 0, 'Falling sunlight is not auto-collected');
-  assert.equal(state.suns.length, 1);
-  h.collectSuns(); assert.equal(state.sun, 25);
-  for (let i = 0; i < 60; i++) { h.frames(1); h.collectSuns(); }
-  assert.equal(state.sun, 100);
+  assert.equal(state.sun, 25);
+  assert.equal(state.suns.length, 0);
+  h.frames(60);
   assert.equal(h.api.state().question, null);
-  h.document.click('plant', '0,0'); h.frames(1);
   assert.equal(state.sun, 0); assert.equal(state.plants.length, 1);
+  assert.equal(state.plants[0].kind, 'shooter');
+  h.waitForQuestion();
   assert.ok(h.api.state().question);
   assert.equal(h.api.state().questionReady, false);
   await h.api.answer(h.api.state().question!.word.id);
@@ -331,17 +330,17 @@ test('three elapsed seconds alone cannot end a mistake explanation before pronun
   assert.equal(h.api.state().battle!.state.phase, 'playing');
 });
 
-test('a long mistake pause cannot bypass the eight active-second question interval', async () => {
+test('a long mistake pause cannot bypass the active battle interval', async () => {
   const h = createHarness(); await h.startBattle();
-  const q = h.api.state().question!, start = h.api.state().lastQuestionAt;
+  const q = h.api.state().question!, start = h.api.state().battle!.state.elapsed;
   const answer = h.api.answer(q.options.find(w => w.id !== q.word.id)!.id);
   h.frames(600); h.api.audio.finish(); await answer;
   h.document.click('mistake-continue');
   h.frames(79);
-  assert.equal(h.api.state().question, q);
-  h.frames(2);
+  assert.equal(h.api.state().question, null);
+  h.waitForQuestion();
   assert.notEqual(h.api.state().question, q);
-  assert.ok(h.api.state().lastQuestionAt - start >= 8);
+  assert.ok(h.api.state().battle!.state.elapsed - start >= 8);
   h.api.audio.finish(); await flush();
 });
 
@@ -406,7 +405,7 @@ test('new questions wait for both picture and sound and ignore projectiles alrea
   const h = createHarness(); await h.startBattle();
   const q = h.api.state().question!;
   const answer = h.api.answer(q.word.id); h.api.audio.finish(); await answer;
-  h.frames(79);
+  h.frames(149);
   let resolvePicture!: () => void;
   h.images.gate = new Promise(resolve => { resolvePicture = resolve; });
   h.api.state().battle!.state.projectiles.push({ id: 'in-flight', row: 1, x: 0 });
@@ -443,6 +442,7 @@ test('resource retry keeps battle paused until both picture and audio preparatio
 test('a loss inside a partial frame records only actual simulated battle time', async () => {
   const h = createHarness(); await h.startBattle();
   const state = h.api.state().battle!.state;
+  const result = h.api.answer(h.api.state().question!.word.id); h.api.audio.finish(); await result;
   state.rescues[1] = false;
   state.zombies.push({ id: 'breaching', row: 1, x: -0.51, hp: 3, biteElapsed: 0, targetId: null });
   const elapsed = state.elapsed, seconds = h.api.state().progress.seconds;
@@ -453,16 +453,18 @@ test('a loss inside a partial frame records only actual simulated battle time', 
   assert.ok(Math.abs((h.api.state().progress.seconds - seconds) - (state.elapsed - elapsed)) < 1e-9);
 });
 
-test('full ammo postpones a question and eleven rounds leave room for its one-round reward', async () => {
+test('a reserve of unused attacks never blocks the next lesson word or its score', async () => {
   const h = createHarness(); await h.startBattle();
   const q = h.api.state().question!, state = h.api.state().battle!.state;
   const answer = h.api.answer(q.word.id); h.api.audio.finish(); await answer;
-  state.ammo = 12; h.frames(100);
-  assert.equal(h.api.state().question, q);
-  state.ammo = 11; h.frames(1); h.api.audio.finish(); await flush();
-  assert.notEqual(h.api.state().question, q);
-  const next = h.api.answer(h.api.state().question!.word.id);
-  assert.equal(state.ammo, 12);
+  state.ammo = 20; h.waitForQuestion(); h.api.audio.finish(); await flush();
+  const stored = state.ammo;
+  assert.ok(stored >= 12);
+  const second = h.api.state().question!;
+  assert.notEqual(second.word.id, q.word.id);
+  const next = h.api.answer(second.word.id);
+  assert.equal(state.ammo, stored + 1);
+  assert.equal(h.api.state().progress.pendingLesson?.words.length, 2);
   h.api.audio.finish(); await next;
 });
 
@@ -471,7 +473,7 @@ test('later lessons preload only five current and at most three old words and re
   initial.completed = LEVELS.slice(0, 23).map(level => level.id); initial.seen = WORDS.map(word => word.id);
   const h = createHarness(undefined, initial); await h.prepareBattle(24);
   assert.equal(h.api.state().battle!.state.rows, 5);
-  assert.equal(h.document.querySelectorAll('.plant-slot').length, 25);
+  assert.equal(h.document.querySelectorAll('.lane-choice').length, 5);
   assert.equal(h.document.querySelectorAll('.rescue').length, 5);
   assert.ok(h.document.ids.get('battle-board')!.attributes.style.includes('--rows:5'));
   assert.equal(h.api.audio.prepared.length, 1);

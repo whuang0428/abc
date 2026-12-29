@@ -2,44 +2,70 @@ import './style.css';
 import './board.css';
 import './study.css';
 import './garden.css';
-import { WORDS, LEVELS, THEMES } from './content.ts';
+import './chapters.css';
+import './family.css';
+import { profileStorage } from './family.ts';
+import { chooseBackup, download, prepareOffline, template } from './settings.ts';
+import { PHRASES, PhraseDeck } from './phrases.ts';
+import { WORDS, LEVELS, THEMES, adventure } from './content.ts';
 import type { Word, Level } from './content.ts';
-import { Battle, PLANT_RULES } from './battle.ts';
-import type { PlantKind } from './battle.ts';
+import type { Battle } from './battle.ts';
 import { AudioBus } from './audio.ts';
-import { BattleRenderer } from './renderer.ts';
+import type { BattleRenderer } from './renderer.ts';
 import { BATTLE_ART, gardenFile, preloadImages } from './assets.ts';
-import { QuestionDeck, selectReviewWords, eligibleReviewWords } from './questions.ts';
+import { QuestionDeck, selectReviewWords, eligibleReviewWords, selectDailyWords, selectErrorWords } from './questions.ts';
 import type { Question } from './questions.ts';
-import { freshProgress, loadProgress, saveProgress, markSeen, recordFirstChoice, completeLevel, growthStage, studySummary, STORAGE_KEY } from './progress.ts';
-import type { Progress } from './progress.ts';
+import { freshProgress, loadProgress, saveProgress, markSeen, recordFirstChoice, recordLessonWord, growthStage, studySummary, trendSummary, beginChoice, markExposure, firstChoiceSummary } from './progress.ts';
+import type { Progress, PracticeMode } from './progress.ts';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
 const base = import.meta.env.BASE_URL;
+const previewPhrases = import.meta.env.MODE === 'p1';
 const byId = new Map(WORDS.map(w => [w.id, w]));
 const audio = new AudioBus();
 let progress: Progress = freshProgress();
 let storageStatus: 'ok' | 'corrupt' | 'unavailable' | 'conflict' = 'ok';
-try { ({ progress, status: storageStatus } = loadProgress(localStorage, new Set(byId.keys()))); }
-catch { storageStatus = 'unavailable'; }
-audio.sfx = progress.sfx;
+const ids = new Set(byId.keys());
+const selection = 'word-garden:slot';
+let slot: 1 | 2 = 1;
+let storage: ReturnType<typeof profileStorage>;
+let restore: (() => boolean) | undefined;
+let animals = !navigator.onLine;
+const available = () => animals ? WORDS.slice(0, 10) : WORDS;
 
-type View = 'home' | 'learn' | 'battle' | 'practice' | 'collection' | 'parent' | 'result';
+function readProfile(): void {
+  try {
+    storage = profileStorage(localStorage, slot);
+    ({ progress, status: storageStatus } = loadProgress(storage, ids));
+  } catch { progress = freshProgress(); storageStatus = 'unavailable'; }
+  audio.sfx = progress.sfx;
+}
+try { if (sessionStorage.getItem(selection) === '2') slot = 2; } catch { /* Private mode */ }
+readProfile();
+
+type View = 'family' | 'home' | 'learn' | 'battle' | 'practice' | 'collection' | 'parent' | 'result';
 let view: View = 'home';
 let currentLevel: Level = LEVELS[0];
 let currentWords: Word[] = [];
 let learnIndex = 0;
 let learnReady = false;
 let battle: Battle | null = null;
-let deck: QuestionDeck | null = null;
+let runMode: Parameters<typeof adventure>[1] = 'full';
+let deck: QuestionDeck | PhraseDeck | null = null;
 let question: Question | null = null;
-let selectedPlant: PlantKind | 'shovel' | null = 'shooter';
+let choice: ReturnType<typeof beginChoice> | undefined;
+let practiceMode: PracticeMode | 'phrase' = 'mixed';
+let showLabels = false;
+let cardsReady = false;
+let promptPlayed = false;
+let exposureObserver: IntersectionObserver | undefined;
 let audioPlaying = false;
 let questionReady = false;
 let feedbackRemaining = 0;
 let token = 0;
 let reviewMode = false;
 let slowMode = false;
+let guiding = false;
 let lastTip = '';
 let collectionTheme = 'all';
 let savedSeconds = 0;
@@ -47,7 +73,6 @@ let assetsReady = false;
 let battleSuspended = false;
 type PauseReason = 'manual' | 'background' | 'portrait' | 'feedback' | 'resource' | 'storage';
 const pauseReasons = new Set<PauseReason>();
-let lastQuestionAt = -Infinity;
 let mistakeTimer: ReturnType<typeof setTimeout> | null = null;
 let mistakeDelayDone = false;
 let mistakeAudioDone = false;
@@ -63,17 +88,19 @@ function syncPause(): void {
   drawBattle();
 }
 function newSession() {
-  return { first: 0, questions: 0, words: new Set<string>(), stars: new Set<string>() };
+  return { supplement: false, unlocked: false, first: 0, questions: 0, words: new Set<string>(), stars: new Set<string>() };
 }
 let session = newSession();
+let defense: typeof import('./defense.ts');
 let renderer: BattleRenderer | null = null;
 
 const asset = (name: string) => base + gardenFile(name);
 const picture = (word: Word) => `${base}${word.image}`;
 const image = (name: string, cls = '', alt = '') => `<img class="painting ${cls}" src="${asset(name)}" alt="${alt}" draggable="false">`;
-const wordImage = (word: Word, cls = '', alt = '单词图片') => `<img class="pixel ${cls}" src="${picture(word)}" loading="lazy" alt="${alt}" draggable="false">`;
+const wordImage = (word: Word, cls = '', alt = '单词图片') => PHRASES.includes(word)
+  ? `<span class="scene" style="background-image:url('${picture(word)}');--x:${PHRASES.indexOf(word) % 3 * 50}%;--y:${PHRASES.indexOf(word) < 3 ? 0 : 100}%" aria-hidden="true"></span>`
+  : `<img class="pixel ${cls}" src="${picture(word)}" loading="lazy" alt="${alt}" draggable="false">`;
 const soundIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4zM17 8c3 2 3 6 0 8M19 4c6 4 6 12 0 16"/></svg>';
-const plantNames: Record<PlantKind, string> = { shooter: '豆豆射手', sunflower: '阳光花', wall: '坚果守卫' };
 const themeNames = THEMES;
 
 // Pin scenery to the lesson, even while an old word is being reviewed.
@@ -84,7 +111,7 @@ function scenery(): string {
 
 function persist(): void {
   if (storageStatus !== 'ok') return;
-  try { if (!saveProgress(localStorage, progress)) storageStatus = 'unavailable'; }
+  try { if (!saveProgress(storage, progress)) storageStatus = 'unavailable'; }
   catch { storageStatus = 'unavailable'; }
   const warning = document.querySelector('#save-warning');
   if (warning) warning.textContent = saveMessage();
@@ -98,14 +125,53 @@ function saveMessage(): string {
 
 function header(back = false): string {
   return `<header class="site-header"><button class="brand" data-action="home" aria-label="返回花园首页">${image('sunflower')}<span><b>WORD GARDEN</b><small>单词花园保卫战</small></span></button>
-    <nav>${back ? '<button class="nav-button" data-action="home">返回花园</button>' : ''}<button class="nav-button ${view === 'collection' ? 'active' : ''}" data-action="collection">${image('seed')}单词图鉴 <span id="seen-count">${progress.seen.length}/${WORDS.length}</span></button><button class="nav-button ${view === 'parent' ? 'active' : ''}" data-action="parent">家长小站</button><button class="icon-button" data-action="sound" aria-label="${progress.sfx ? '关闭' : '开启'}游戏音效" title="游戏音效；单词读音始终可播放">${soundIcon}${progress.sfx ? '' : '<i class="muted-mark"></i>'}</button></nav></header>`;
+    <nav>${back ? '<button class="nav-button" data-action="home">返回花园</button>' : `<button class="nav-button" data-action="family">档案 ${slot} · 换人</button>`}<button class="nav-button ${view === 'collection' ? 'active' : ''}" data-action="collection">${image('seed')}单词图鉴 <span id="seen-count">${progress.seen.length}/${WORDS.length}</span></button><button class="nav-button ${view === 'parent' ? 'active' : ''}" data-action="parent">家长小站</button><button class="icon-button" data-action="sound" aria-label="${progress.sfx ? '关闭' : '开启'}游戏音效" title="游戏音效；单词读音始终可播放">${soundIcon}${progress.sfx ? '' : '<i class="muted-mark"></i>'}</button></nav></header>`;
 }
 
 function footer(): string {
   return `<div id="overlay-root"></div><footer class="site-footer"><span>${image('seed')}一个单词，一点成长。</span><span>单词花园 <i>·</i> <a href="${base}ASSET-LICENSES.md" target="_blank" rel="noopener">声音来源</a></span></footer><p id="save-warning" class="save-warning" role="status">${saveMessage()}</p>`;
 }
 
+function expose(ids: string[]): void {
+  // A phrase can cue an already learned word, but can never give it credit.
+  if (practiceMode === 'phrase') ids = ids.flatMap(id => PHRASES.find(p => p.id === id)?.english.split(' ') ?? id);
+  if (markExposure(progress, ids)) persist();
+}
+
+// Re-check on return and exit: a card can stay visible across midnight
+// without moving far enough to trigger another intersection callback.
+function exposeVisible(): void {
+  if (view === 'learn' && currentWords[learnIndex]) expose([currentWords[learnIndex].id]);
+  if (question && (view === 'practice' || view === 'battle')) {
+    if ((choice || practiceMode === 'phrase') && showLabels) expose(question.options.map(w => w.id));
+    else if (practiceMode !== 'phrase' || promptPlayed) expose(question.selectedId ? [question.word.id, question.selectedId] : [question.word.id]);
+  }
+  if (view !== 'collection' && view !== 'parent' && view !== 'result') return;
+  const visible: string[] = [];
+  for (const card of document.querySelectorAll<HTMLElement>('.table-word, .dictionary-card, .word-chip, .phrase-chip')) {
+    if (!card.dataset.id) continue;
+    const rect = card.getBoundingClientRect?.();
+    if (!rect || (rect.bottom > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth && rect.right > 0)) visible.push(card.dataset.id);
+  }
+  expose(visible);
+}
+
+// A long dictionary may contain many words the child never scrolled to.
+function watchCards(): void {
+  if (typeof IntersectionObserver === 'undefined') return exposeVisible();
+  const cards = document.querySelectorAll<HTMLElement>('.table-word, .dictionary-card, .word-chip, .phrase-chip');
+  const page = token;
+  exposureObserver = new IntersectionObserver(entries => {
+    if (token === page && !document.hidden) expose(entries.filter(e => e.isIntersecting).map(e => (e.target as HTMLElement).dataset.id!));
+  });
+  for (const card of cards) if (card.dataset.id) exposureObserver.observe(card);
+}
+
 function leave(): void {
+  restore = undefined;
+  exposeVisible();
+  exposureObserver?.disconnect();
+  choice = undefined;
   // A lesson opened from the bottom of the garden list starts at its own header.
   window.scrollTo(0, 0);
   stopLoop();
@@ -120,52 +186,107 @@ function leave(): void {
   renderer?.dispose(); renderer = null;
 }
 
+const chapters = Object.keys(THEMES);
+function leafCount(): number {
+  return progress.leaves?.length ?? 0;
+}
+
+// A completed review lights at most one leaf per chapter, including mixed groups.
+function lightLeaves(): string {
+  const before = leafCount();
+  const leaves = new Set(progress.leaves);
+  for (const id of session.words) leaves.add(chapters.indexOf(byId.get(id)!.theme) + 1);
+  if (before === leaves.size) return '';
+  progress.leaves = [...leaves];
+  persist();
+  return `<p class="leaf-note">点亮了 ${leaves.size - before} 片金叶！已收集 ${leaves.size} / 12</p>`;
+}
+
+function chapterMap(next?: Level): string {
+  return (animals ? chapters.slice(0, 1) : chapters).map((theme, index) => {
+    const levels = LEVELS.slice(2 * index, 2 * index + 2);
+    const gold = progress.leaves?.includes(index + 1);
+    return `<article class="chapter ${next?.theme === theme ? 'current' : ''}">
+      <h3>${image(theme)}<span>第 ${index + 1} 章<b>${THEMES[levels[0].theme]}</b></span>
+        <i class="leaf ${gold ? 'gold' : ''}">${gold ? '金叶' : '待点亮'}</i></h3>
+      ${levels.map(level => {
+        const done = progress.completed.includes(level.id);
+        const current = next === level;
+        return `<button data-action="level" data-id="${level.id}" ${done ? '' : current ? 'aria-current="step"' : 'disabled'}>
+          <b>${level.id}</b>${level.title}<span>${done ? '✓ 已完成' : current ? '出发 →' : '未开启'}</span></button>`;
+      }).join('')}</article>`;
+  }).join('');
+}
+
 function home(): void {
   leave(); view = 'home';
   const next = LEVELS.find(l => !progress.completed.includes(l.id));
-  const practiceSize = Math.min(5, eligibleReviewWords(WORDS, progress).length);
-  const adventure = next ? `<button class="button primary large" data-action="level" data-id="${next.id}">${image('seed')} ${progress.completed.length ? '继续冒险' : '开始守护'}</button>` : '';
-  const practice = practiceSize ? `<button class="button ${next ? 'yellow' : 'primary large'}" data-action="practice">${image('seed')} 轻松练 ${practiceSize} 词</button>` : '';
+  const animalDone = animals && progress.completed.includes(2);
+  const practiceSize = Math.min(5, eligibleReviewWords(available(), progress).length);
+  const pending = progress.pendingLesson;
+  const destination = pending && !animalDone
+    ? `<button class="button primary large" data-action="level" data-id="${pending.level}">第 ${pending.level} 关 · 已练 ${pending.words.length}/5，继续练 ${5 - pending.words.length} 个词</button>`
+    : animalDone ? '<button class="button primary large" data-action="level" data-id="1">再玩动物伙伴</button>' : next ? `<button class="button primary large" data-action="level" data-id="${next.id}">${image('seed')} ${progress.completed.length ? '继续冒险 · 第 ' + next.id + ' 关' : '开始守护'}</button>`
+    : `<button class="button primary large" data-action="recap">${image('trophy')}花园回顾</button>`;
+  const practice = practiceSize ? `<section class="practice-picker" aria-label="轻松练">
+      ${image('seed')}<div><h2>轻松练 · ${practiceSize} 词</h2><p>先听一听，看看还记得吗？</p></div>
+      <button class="button primary listen" data-action="listen">${soundIcon}听音选图</button>
+      <button class="button" data-action="read">看词选图</button>
+      <button class="button" data-action="practice">综合练习</button>
+    </section>` : '';
   app.innerHTML = `<div class="site-wrap journey cover">${header()}<main class="home-main">
-    <section class="hero">
+    ${animals ? template('offline-note', {}) : ''}<section class="hero">
       <div class="hero-copy">
         <span class="eyebrow">森林守护战</span>
         <h1>单词花园</h1>
-        <p>听懂单词，布好防线，守住这片森林。</p>
-        <div class="hero-actions">${adventure}${practice}</div>
+        <p>听单词，选答案。练完 5 个词就过关！</p>
+        <div class="hero-actions">${destination}</div>
       </div>
       <div class="hero-scene" aria-hidden="true">
         ${image('sunflower', 'scene-flower')}${image('wall', 'scene-wall')}
         ${image('shooter', 'scene-shooter')}<i class="demo-pea"></i>${image('zombie', 'scene-zombie')}
       </div>
     </section>
-    <section class="worlds"><div class="section-heading"><div><span class="eyebrow">ADVENTURE</span><h2>选择关卡</h2></div><span class="progress-note">已完成 <b>${progress.completed.length}</b> / ${LEVELS.length} 关</span></div><div class="level-grid">${LEVELS.map(level => {
-      const unlocked = level.id === 1 || progress.completed.includes(level.id - 1) || progress.completed.includes(level.id);
-      const done = progress.completed.includes(level.id);
-      const sample = byId.get(level.wordIds[0])!;
-      return `<button class="level-card theme-${level.theme} ${unlocked ? '' : 'locked'} ${done ? 'completed' : ''}" data-action="level" data-id="${level.id}" ${unlocked ? '' : 'disabled'}><span class="level-top"><span>${String(level.id).padStart(2, '0')}</span><span>${done ? '✓ 已守护' : unlocked ? '可以出发' : '待解锁'}</span></span><div class="level-art">${wordImage(sample)}${wordImage(byId.get(level.wordIds[1])!)}</div><h3>${level.title}</h3><p>${unlocked ? '5 个单词 · ' + level.totalZombies + ' 位来客' : '完成上一关后开启'}</p><div class="level-track"><i style="width:${done ? 100 : level.wordIds.filter(id => progress.seen.includes(id)).length * 20}%"></i></div></button>`;
-    }).join('')}</div></section></main>${footer()}</div>`;
+    ${practice}<section class="worlds"><div class="section-heading"><div><span class="eyebrow">ADVENTURE</span><h2>选择章节</h2></div>
+      <span class="progress-note">已完成 <b>${progress.completed.length}</b> / 24 关 · 金叶 <b>${leafCount()}</b> / 12</span></div>
+    <p>完成轻松练或复习守护战，点亮练过的章节金叶。</p><div class="chapters">${chapterMap(next)}</div></section></main>${footer()}</div>`;
 }
 
-async function openLevel(id: number, review = false, slow = false): Promise<void> {
+async function openLevel(id: number, review = false, slow = false, mode: typeof runMode = 'full'): Promise<void> {
+  if (animals && id > 2) return home();
   if (!LEVELS.some(level => level.id === id)) return;
   if (!review && id > 1 && !progress.completed.includes(id - 1) && !progress.completed.includes(id)) return;
   leave();
   currentLevel = LEVELS.find(l => l.id === id) ?? LEVELS[0];
-  reviewMode = review; slowMode = slow;
-  currentWords = review ? selectReviewWords(WORDS, progress) : currentLevel.wordIds.map(id => byId.get(id)!);
+  reviewMode = review; slowMode = slow; runMode = mode;
+  practiceMode = 'mixed';
+  currentWords = review ? selectReviewWords(available(), progress) : currentLevel.wordIds.map(id => byId.get(id)!);
   if (currentWords.length < 3) { parent(); toast('先在一个主题里认识至少三个词，再来复习吧'); return; }
   session = newSession();
   learnIndex = 0;
   if (review) return prepareBattle();
+  const pending = progress.pendingLesson;
+  if (mode === 'full' && pending?.level === id) {
+    currentWords = currentWords.filter(word => !pending.words.includes(word.id));
+    return startPractice('mixed', 'lesson');
+  }
   view = 'learn'; renderLearn();
+}
+
+function speedChoices(): string {
+  return `<div class="speed-choices" role="group" aria-label="来客速度">
+    ${['普通', '慢一点'].map((label, i) => `<button class="speed-option" data-action="speed" data-id="${i}" aria-pressed="${slowMode === !!i}">${label}</button>`).join('')}
+  </div>`;
 }
 
 function renderLearn(): void {
   const word = currentWords[learnIndex];
+  expose([word.id]);
   learnReady = false;
   const currentToken = ++token;
-  app.innerHTML = `<div class="site-wrap journey" ${scenery()}>${header(true)}<main class="learn-main"><div class="learn-heading"><span class="eyebrow">${currentLevel.title}</span><h1>认识本关单词</h1><p>学习时没有僵尸，可以慢慢听</p></div><div class="learn-card theme-${word.theme}"><div class="learn-picture">${wordImage(word, '', word.chinese)}<span class="word-number">${String(learnIndex + 1).padStart(2, '0')} / 05</span></div><div class="learn-copy"><span class="eyebrow">${themeNames[word.theme]}</span><h2>${word.english}</h2><p class="ipa">${word.ipa}</p><p class="translation">${word.chinese}</p><button class="button listen" data-action="learn-audio">${soundIcon} 再听一遍</button><span class="audio-status" id="learn-status">正在准备声音…</span></div></div><div class="learn-navigation"><div class="learning-dots">${currentWords.map((_, i) => `<span class="${i === learnIndex ? 'current' : i < learnIndex ? 'done' : ''}"></span>`).join('')}</div><button class="button primary" data-action="learn-next" disabled id="learn-next">${learnIndex === currentWords.length - 1 ? '认识啦，去布阵！' : '认识下一个'}</button></div></main>${footer()}</div>`;
+  app.innerHTML = `<div class="site-wrap journey" ${scenery()}>${header(true)}<main class="learn-main"><div class="learn-heading"><span class="eyebrow">${currentLevel.title}</span><h1>认识本关单词</h1><p>学习时没有僵尸，可以慢慢听</p></div><div class="learn-card theme-${word.theme}"><div class="learn-picture">${wordImage(word, '', word.chinese)}<span class="word-number">${String(learnIndex + 1).padStart(2, '0')} / 05</span></div><div class="learn-copy"><span class="eyebrow">${themeNames[word.theme]}</span><h2>${word.english}</h2><p class="ipa">${word.ipa}</p><p class="translation">${word.chinese}</p><button class="button listen" data-action="learn-audio">${soundIcon} 再听一遍</button><span class="audio-status" id="learn-status">正在准备声音…</span></div></div><div class="learn-navigation">
+    ${learnIndex === currentWords.length - 1 ? speedChoices() : `<div class="learning-dots">${currentWords.map((_, i) => `<span class="${i === learnIndex ? 'current' : i < learnIndex ? 'done' : ''}"></span>`).join('')}</div>`}
+    <button class="button primary" data-action="learn-next" disabled id="learn-next">${learnIndex === currentWords.length - 1 ? '去守护花园' : '认识下一个'}</button></div></main>${footer()}</div>`;
   void Promise.all([preloadImages([picture(word)]), audio.say(word)]).then(([, completed]) => {
     if (!completed || token !== currentToken || view !== 'learn') return;
     markSeen(progress, word.id); persist();
@@ -180,13 +301,32 @@ function renderLearn(): void {
   });
 }
 
+function outsidePack(words: Word[]) {
+  if (animals && words.some(w => w.theme !== 'animals')) {
+    home();
+    toast('离线时可以玩动物花园');
+    return true;
+  }
+  return false;
+}
+
 async function prepareBattle(): Promise<void> {
   leave(); view = 'battle';
-  assetsReady = false; lastQuestionAt = -Infinity; savedSeconds = 0;
-  const { rows, totalZombies, spawnInterval } = reviewMode ? LEVELS[0] : currentLevel;
-  battle = new Battle({ rows, totalZombies, spawnInterval, slow: slowMode });
-  deck = new QuestionDeck(currentWords, WORDS, progress);
-  selectedPlant = 'shooter'; lastTip = ''; questionReady = false; feedbackRemaining = 0;
+  assetsReady = false; savedSeconds = 0;
+  const loadToken = token;
+  app.innerHTML = `<main class="site-wrap">${footer()}</main>`;
+  showOverlay('<h2>植物伙伴正在集合</h2><button class="button subtle" data-action="home">返回花园</button>');
+  try {
+    defense = await import('./defense.ts');
+  } catch {
+    if (token === loadToken) showOverlay('<h2>花园还没准备好</h2><button class="button primary" data-action="retry-load">重新加载</button><button class="button subtle" data-action="home">返回花园</button>');
+    return;
+  }
+  if (token !== loadToken || view !== 'battle') return;
+  if (outsidePack(currentWords)) return;
+  createBattle();
+  deck = new QuestionDeck(currentWords, available(), progress);
+  lastTip = ''; questionReady = false; feedbackRemaining = 0;
   renderBattle();
   const currentToken = token;
   showOverlay(`<span class="eyebrow">PACKING YOUR ADVENTURE</span><h2>植物伙伴正在集合</h2><p>准备图片和单词声音…</p><div class="loading-plants">${image('shooter')}${image('sunflower')}${image('wall')}</div>`);
@@ -205,17 +345,56 @@ async function prepareBattle(): Promise<void> {
   }
 }
 
-function plantUnlocked(kind: PlantKind): boolean {
-  return kind !== 'wall' || progress.completed.includes(2);
+function routePicker(): string {
+  if (currentLevel.id < 6) return '';
+  const modes = [
+    ['full', '完整关卡', '练完 5 个词就过关'],
+    ['short', '额外练习', '8 位来客 · 多练几次'],
+    ['special', '第 3 路挑战', '优先守住第 3 路'],
+  ];
+  return `<section class="routes" role="group" aria-label="选择玩法">
+    <strong>这次想怎么玩？</strong>
+    <div>${modes.slice(0, currentLevel.id === 6 ? 3 : 2).map(([id, label, tip]) =>
+      `<button class="route-option" data-action="route" data-id="${id}" aria-pressed="${runMode === id}">${label}<small>${tip}</small></button>`).join('')}</div>
+    <span>只有完整关卡会记为通关</span></section>`;
+}
+
+function campaign(): boolean {
+  return !reviewMode && runMode === 'full';
+}
+
+function createBattle(): void {
+  battle = new defense.Battle({
+    ...adventure(currentLevel, runMode), slow: slowMode, auto: true,
+    wallUnlocked: progress.completed.includes(2), lesson: campaign(),
+  });
 }
 
 function renderBattle(): void {
   const b = battle!;
-  app.innerHTML = `<main class="play-shell" ${scenery()}><header class="play-header"><button class="play-logo" data-action="pause">${image('sunflower')}<span>${reviewMode ? '温习小花园' : currentLevel.title}<small>${slowMode ? '慢一点模式' : 'WORD GARDEN'}</small></span></button><div class="wave-meter"><span id="wave-label">准备防线</span><div><i id="wave-fill"></i></div></div><div class="ammo-counter"><span>齐射能量</span><strong id="ammo-count">0 / 12</strong></div><button class="sun-counter gather-all" data-action="gather-all">${image('sun')}<strong id="sun-count">0</strong><span id="gather-hint">收取</span></button><button class="icon-button pause-button" data-action="pause" aria-label="暂停游戏">Ⅱ</button></header>
-    <div class="battle-layout"><aside class="plant-tray"><span class="tray-title">植物伙伴</span>${(['shooter', 'sunflower', 'wall'] as PlantKind[]).map(kind => `<button class="plant-card ${selectedPlant === kind ? 'selected' : ''} ${plantUnlocked(kind) ? '' : 'unavailable'}" data-action="select-plant" data-id="${kind}" ${plantUnlocked(kind) ? '' : 'disabled'}>${image(kind)}<strong>${plantNames[kind]}</strong><span>${plantUnlocked(kind) ? image('sun') + PLANT_RULES[kind].cost : '第 2 关后解锁'}</span><small class="card-cooldown"></small></button>`).join('')}<button class="shovel-card" data-action="shovel" aria-label="选择铲子，免费移除一株植物">${image('shovel')}<span>铲子</span></button></aside>
-    <section class="board-wrap"><div class="board-caption"><span id="battle-tip">捡阳光，种花攒钱，再种射手守住来敌道路</span><span id="danger" role="status"></span><span id="enemy-warning" role="status"></span></div><div class="battle-board" id="battle-board" style="--rows:${b.state.rows};--cols:${b.state.cols + 1}"><div class="board-tiles">${Array.from({ length: b.state.rows * (b.state.cols + 1) }, (_, i) => { const row = Math.floor(i / (b.state.cols + 1)), col = i % (b.state.cols + 1); return col < b.state.cols ? `<button class="plant-slot" data-action="plant" data-id="${row},${col}" aria-label="第${row + 1}路第${col + 1}格种植"><span>＋</span></button>` : '<div class="entry-path"></div>'; }).join('')}</div><div id="danger-lane" aria-hidden="true"></div><div class="battle-entities" id="battle-entities" aria-hidden="true"></div><div class="sun-entities" id="sun-entities"></div><div class="rescue-lanes">${b.state.rescues.map((_, row) => `<span class="rescue" data-row="${row}" style="top:${(row + .5) / b.state.rows * 100}%" title="第 ${row + 1} 路还有一次救援">${image('mower')}</span>`).join('')}</div><div class="fence-edge"></div></div><div class="board-bottom"><span id="battle-event" role="status">点阳光收集 · 每路一次救援</span><span>答对 +1 能量 · 同路齐射，先打离家近的</span></div></section></div>
-    <section class="question-panel" id="question-panel"><div class="ready-illustration">${image('seed')}</div><div class="ready-copy"><span class="eyebrow">READY, LITTLE GARDENER?</span><h2>从一片空草坪开始</h2><p>点阳光攒到 100 → 选豆豆射手 → 点亮起的空格。也可以先种阳光花。</p></div><button class="button primary large" data-action="begin">开始守护</button></section><div id="overlay-root"></div><div class="rotate-notice" id="rotate-notice">${image('seed')}<h2>把平板横过来</h2><p>横屏才能看见完整花园。游戏已暂停。</p></div><p id="save-warning" class="save-warning" role="status">${saveMessage()}</p></main>`;
-  renderer = new BattleRenderer(document, image); drawBattle(); checkOrientation();
+  guiding = !progress.tutorialDone;
+  const lanes = b.state.rescues.map((_, row) =>
+    `<button class="lane-choice" data-action="lane" data-id="${row}" aria-label="第 ${row + 1} 路优先防守"><span class="lane-flag" aria-hidden="true">${row + 1}</span></button>`);
+  const carts = b.state.rescues.map((_, row) =>
+    `<span class="rescue" data-row="${row}" style="top:${(row + .5) / b.state.rows * 100}%" title="第 ${row + 1} 路还有一次救援"><i></i>${image('mower')}</span>`);
+  app.innerHTML = `<main class="play-shell" ${scenery()}><header class="play-header">
+    <button class="play-logo" data-action="pause">${image('sunflower')}<span>${reviewMode ? '温习小花园' : currentLevel.title}<small id="speed-label">${slowMode ? '慢一点模式' : 'WORD GARDEN'}</small></span></button>
+    <div class="wave-meter"><span id="wave-label">已练 0/5</span><div><i id="wave-fill"></i></div></div>
+    <div class="ammo-counter"><span>强化连射</span><strong id="ammo-count">0</strong></div>
+    <div class="sun-counter">${image('sun')}<strong id="sun-count">0</strong></div>
+    <button class="icon-button guide-button" data-action="guide">${guiding ? '跳过' : '帮助'}</button><button class="icon-button pause-button" data-action="pause" aria-label="暂停游戏">Ⅱ</button></header>
+    <div class="battle-layout"><section class="board-wrap">
+      <div class="board-caption"><span id="battle-tip" role="status">点一路插旗，伙伴会自动布防</span><span id="danger" role="status"></span><span id="enemy-warning" role="status"></span></div>
+      <div class="battle-board" id="battle-board" style="--rows:${b.state.rows};--cols:${b.state.cols + 1}">
+        <div class="board-tiles">${lanes.join('')}</div><div id="danger-lane" aria-hidden="true"></div>
+        <div class="battle-entities" id="battle-entities" aria-hidden="true"></div><div class="rescue-lanes">${carts.join('')}</div>
+        <div class="fence-edge"></div>${routePicker()}
+      </div>
+      <div class="board-bottom"><span id="battle-event" role="status">阳光自动收集 · 每路一次救援</span><span>答对就能强化连射</span></div>
+    </section></div>
+    <section class="question-panel" id="question-panel"><div class="ready-illustration">${image('seed')}</div><div class="ready-copy"><h2>选一选来客的速度</h2><p>${trendSummary(progress).slow ? '想多点时间？试试「慢一点」。' : '选「慢一点」，来客走得慢些。'}</p></div>${speedChoices()}<button class="button primary large" data-action="begin">开始守护</button></section><div id="overlay-root"></div><div class="rotate-notice" id="rotate-notice">${image('seed')}<h2>把平板横过来</h2><p>横屏才能看见完整花园。游戏已暂停。</p><button class="button" data-action="portrait-exit">返回花园</button></div><p id="save-warning" class="save-warning" role="status">${saveMessage()}</p></main>`;
+  renderer = new defense.BattleRenderer(document, image);
+  showLessonCount(); drawBattle(); checkOrientation();
 }
 
 const underlay = '.play-header, .battle-layout, .question-panel, .practice-heading, .practice-footer';
@@ -230,58 +409,79 @@ function hideOverlay(): void {
   document.querySelectorAll<HTMLElement>(underlay).forEach(element => { element.inert = false; });
 }
 
-function battleTip(b: Battle): string {
-  const state = b.state;
-  if (selectedPlant === 'shovel') return '点一株植物移除 · 不退还阳光';
-  if (b.focus === 'listening') return '安心听，花园暂停了';
-  if (b.focus === 'thinking') return '慢慢想，花园正在慢速前进';
-  if (state.plants.length === state.rows * state.cols) return '草坪种满了，想换植物可以用铲子';
-  if (!selectedPlant) return '选左侧的植物，再点亮起的空格';
-  const name = plantNames[selectedPlant];
-  const remaining = Math.ceil(state.cardCooldowns[selectedPlant]);
-  const cost = PLANT_RULES[selectedPlant].cost - state.sun;
-  if (remaining) return `${name}还要等 ${remaining} 秒，可以先选别的植物`;
-  if (cost > 0) return `再收 ${cost} 阳光就能种${name}`;
-  if (selectedPlant === 'sunflower' && !state.plants.some(p => p.kind === 'shooter') && state.sun >= 100)
-    return '点射手卡开始布防，也可以继续种花';
-  if (selectedPlant === 'sunflower') return '点亮格种花 · 每 15 秒多一颗阳光';
-  if (selectedPlant === 'wall') return '点射手前面的亮格，种坚果挡住来客';
-  return `已选${name} · 点亮起的空格种下`;
+function setGuide(show: boolean): void {
+  guiding = show;
+  document.querySelector('.guide-button')!.textContent = show ? '跳过' : '帮助';
+  lastTip = '';
+}
+
+function showLessonCount(): void {
+  if (!campaign()) return;
+  const n = session.words.size;
+  document.querySelector('#wave-label')!.textContent = `已练 ${n}/5`;
+  document.querySelector<HTMLElement>('#wave-fill')!.style.width = `${n * 20}%`;
 }
 
 function drawBattle(): void {
   if (!battle || view !== 'battle') return;
-  renderer?.draw(battle.state, selectedPlant, battleSuspended, battle.danger);
-  if (battle.state.phase !== 'playing') return;
-  const tip = battleTip(battle);
+  const s = battle.state;
+  const asking = !!question && !question.answered;
+  renderer?.draw(s, battleSuspended || asking, battle.danger, campaign());
+  if (s.phase !== 'playing') {
+    if (lastTip) {
+      document.querySelector<HTMLElement>('.play-shell')!.dataset.guide = '';
+      lastTip = '';
+    }
+    return;
+  }
+  const tip = asking ? '花园已暂停，慢慢想'
+    : s.openingRow !== undefined ? '第 3 路会先种下射手'
+    : s.flagRow !== null ? `优先守第 ${s.flagRow + 1} 路 · 点其他路换旗`
+    : '点一路插旗，优先加强这一路';
   if (tip === lastTip) return;
   lastTip = tip;
+  document.querySelector<HTMLElement>('.play-shell')!.dataset.guide = guiding ? asking ? 'listen' : 'lane' : '';
   document.querySelector('#battle-tip')!.textContent = tip;
 }
 
 function begin(): void {
   if (!battle || battle.state.phase !== 'ready' || !assetsReady || document.hidden || window.innerHeight > window.innerWidth || document.querySelector('.overlay-backdrop')) return;
+  document.querySelector('.routes')?.remove();
+  if (runMode !== 'full') document.querySelector('#speed-label')!.textContent =
+    (runMode === 'short' ? '额外练习' : '挑战') + (slowMode ? ' · 慢' : ' · 普通');
+  renderWaiting();
   battle.start();
   drawBattle();
-  renderWaiting();
   startLoop();
 }
 
 function renderWaiting(): void {
   const panel = document.querySelector('#question-panel');
-  if (panel) panel.innerHTML = `<div class="ready-illustration">${image('sun')}</div><div class="ready-copy"><h2>攒够 100 阳光，再种射手</h2><p>可以点顶部一次收齐。选豆豆射手，再点亮格。听单词，答对一次，同路射手一起打。</p></div>`;
+  if (!panel) return;
+  panel.className = 'question-panel';
+  panel.innerHTML = `<div class="ready-illustration">${image('shooter')}</div><div class="ready-copy"><h2>${campaign() ? '练完 5 个词就过关' : '一起守护花园'}</h2><p>伙伴自动种植，听到单词后选答案。</p></div>`;
 }
 
-function startPractice(makeUp = false): void {
-  const words = makeUp ? currentWords : selectReviewWords(WORDS, progress);
-  if (words.length < 3) { toast('先在同一主题认识三个词吧'); return; }
+function missedGroup(): Word[] {
+  const missed = currentWords.filter(w => !session.words.has(w.id));
+  const rest = currentWords.filter(w => session.words.has(w.id));
+  return [...missed, ...rest].slice(0, Math.max(3, missed.length));
+}
+
+function startPractice(mode: typeof practiceMode = 'mixed', group: 'daily' | 'missed' | 'errors' | 'lesson' = 'daily'): void {
+  const words = mode === 'phrase' ? PHRASES : group === 'errors' ? selectErrorWords(available(), progress)
+    : group === 'lesson' ? currentWords : group === 'missed' ? missedGroup() : selectDailyWords(available(), progress);
+  if (outsidePack(words)) return;
+  if (group !== 'lesson' && words.length < 3) { toast('先在同一主题认识三个词吧'); return; }
   leave(); view = 'practice';
+  practiceMode = mode;
   currentWords = words;
-  deck = new QuestionDeck(words, WORDS, progress);
-  if (makeUp) deck.prioritizeMissed(session.words);
+  deck = mode === 'phrase' ? new PhraseDeck() : new QuestionDeck(words, available(), progress);
+  if (group === 'missed' && deck instanceof QuestionDeck) deck.prioritizeMissed(session.words);
   session = newSession();
+  session.supplement = group === 'lesson';
   app.innerHTML = `<div class="site-wrap"><main class="practice-main">
-    <header class="practice-heading"><h1>${image('seed')} 轻松练</h1>
+    <header class="practice-heading"><h1>${image('seed')} ${session.supplement ? '补练本关单词' : mode === 'listen' ? '听音选图' : mode === 'read' ? '看词选图' : mode === 'phrase' ? '野餐短语' : '轻松练'}</h1>
       <strong id="practice-count" aria-live="polite"></strong><button class="button subtle" data-action="home">返回花园</button></header>
     <section class="question-panel" id="question-panel"></section>
     <div class="practice-footer" id="practice-footer"></div>
@@ -292,49 +492,108 @@ function startPractice(makeUp = false): void {
 function advancePractice(): void {
   if (view !== 'practice' || !deck || battleSuspended || audioPlaying || document.hidden || question && !question.answered) return;
   if (session.questions === currentWords.length) {
+    if (session.supplement) return finish();
     leave(); view = 'result';
+    if (practiceMode === 'phrase') {
+      app.innerHTML = `<div class="site-wrap">${header(true)}<main class="result-main">
+        <div class="result-badge">${image('sunflower')}</div><h1>野餐短语 · 答对 ${session.first} / 6</h1>
+        <p>短语单独统计。点图片再听一次。</p>
+        <div class="picnic">${PHRASES.map(w => `<button class="phrase-chip" data-action="phrase-audio" data-id="${w.id}">${wordImage(w)}<b lang="en">${w.english}</b>${w.chinese}</button>`).join('')}</div>
+        <div class="result-actions"><button class="button primary" data-action="phrase">再练一次</button>
+        <button class="button" data-action="home">回到花园</button></div></main>${footer()}</div>`;
+      watchCards();
+      return;
+    }
     app.innerHTML = `<div class="site-wrap">${header(true)}<main class="result-main">
       <div class="result-badge">${image('sunflower')}</div><h1>今天又练了 ${session.words.size} 个词</h1>
       <p>点单词可以再听一次。明天来看看，还认得哪些？</p>
-      ${sessionReport()}<button class="button primary" data-action="home">回到花园</button>
+      ${lightLeaves()}${sessionReport()}<div class="result-actions"><button class="button primary" data-action="home">回到花园</button>
+      ${selectErrorWords(available(), progress).length === 3 ? '<button class="button" data-action="errors">再练 3 个易错词</button>' : ''}</div>
     </main>${footer()}</div>`;
+    watchCards();
     return;
   }
-  question = deck.next();
+  question = session.supplement && deck instanceof QuestionDeck ? deck.nextMissing() : deck.next();
+  showLabels = cardsReady = promptPlayed = false;
+  if (practiceMode !== 'phrase' && practiceMode !== 'mixed') {
+    choice = beginChoice(progress, question.word.id, practiceMode);
+    persist();
+  }
   document.querySelector('#practice-count')!.textContent = `第 ${session.questions + 1} / ${currentWords.length} 题`;
   void playQuestion(question);
+}
+
+function pictureQuestion(q: Question): string {
+  const read = choice?.mode === 'read';
+  const disabled = !questionReady || q.answered ? 'disabled' : '';
+  const prompt = q.answered ? `${q.word.english} · ${q.word.chinese}`
+    : read ? q.word.english : questionReady ? '你听到的是哪一幅图？' : '听一听';
+  return `<div class="picture-prompt">
+      <strong role="status" lang="${read && !q.answered ? 'en' : 'zh'}">${prompt}</strong>
+      ${q.answered ? `<span class="ipa">${q.word.ipa}</span><b>${q.correct ? '✓ 选对啦！' : '再听听这个词'}</b>`
+        : `<button class="button listen" data-action="question-audio" ${disabled}>${soundIcon}${read ? '帮我读' : '再听一次'}</button>
+           <button class="button subtle" data-action="picture-help" ${disabled || (showLabels ? 'disabled' : '')}>看图意</button>`}
+    </div>
+    <div class="answer-options picture-options">${q.options.map((w, i) => {
+      const right = q.answered && q.word.id === w.id;
+      const label = showLabels ? w.chinese : `图 ${i + 1}`;
+      return `<button class="answer-option ${right ? 'right' : q.selectedId === w.id ? 'wrong' : ''}" data-action="answer" data-id="${w.id}" ${disabled}>
+        ${cardsReady ? wordImage(w, '', '') : ''}<span>${label}</span>${right ? '<i>✓</i>' : ''}</button>`;
+    }).join('')}</div>`;
 }
 
 function renderQuestion(): void {
   const q = question; if (!q) return;
   const panel = document.querySelector('#question-panel'); if (!panel) return;
   const practice = view === 'practice';
-  const prompt = q.answered ? q.correct ? practice ? '✓ 选对啦！' : '✓ 选对啦！齐射能量 +1' : '再听听这个词'
+  const prompt = q.answered ? q.correct ? practice || campaign() && session.words.size === 5 ? '✓ 选对啦！' : '✓ 选对啦！强化连射 +1' : '再听听这个词'
     : questionReady ? '看图片，听声音，只选一次' : '先听完单词，再作答';
   panel.className = `question-panel ${q.correct ? 'correct-panel' : ''}`;
-  panel.innerHTML = `<div class="question-prompt">${wordImage(q.word, 'target-picture', '题目图片')}<button class="listen-circle" data-action="question-audio" aria-label="再听一次题目单词" ${q.answered || !questionReady ? 'disabled' : ''}>${soundIcon}</button></div>
-    <div class="question-content"><div class="question-instruction"><span role="status">${prompt}</span><small>${q.answered ? q.word.chinese + (practice ? '' : ' · 可以捡阳光、布阵') : '美式发音 · 音标小帮手'}</small></div>
+  panel.innerHTML = choice || practiceMode === 'phrase' ? pictureQuestion(q) : `<div class="question-prompt">${wordImage(q.word, 'target-picture', '题目图片')}<button class="listen-circle" data-action="question-audio" aria-label="再听一次题目单词" ${q.answered || !questionReady ? 'disabled' : ''}>${soundIcon}</button></div>
+    <div class="question-content"><div class="question-instruction"><span role="status">${prompt}</span><small>${q.answered ? q.word.chinese : '听单词 · 音标小帮手'}</small></div>
     <div class="answer-options">${q.options.map(w => `<button class="answer-option ${q.answered && w.id === q.selectedId && !q.correct ? 'wrong' : ''} ${q.answered && w.id === q.word.id ? 'right' : ''}" data-action="answer" data-id="${w.id}" ${q.answered || !questionReady ? 'disabled' : ''}><b lang="en">${w.english}</b><span class="ipa">${w.ipa}</span>${q.answered && w.id === q.word.id ? '<i>✓</i>' : ''}</button>`).join('')}</div></div>`;
   if (practice) document.querySelector('#practice-footer')!.innerHTML = q.correct ?
-    `<button class="button primary" data-action="practice-next" ${audioPlaying ? 'disabled' : ''}>${session.questions === currentWords.length ? '看看收获' : '下一个词'}</button>`
+    `<button class="button primary" data-action="practice-next" ${audioPlaying ? 'disabled' : ''}>${session.questions === currentWords.length ? '看看收获' : '下一题'}</button>`
     : '这里没有来客，想多久都可以。';
 }
 
 function nextQuestion(): void {
-  if (!battle?.canAsk || !deck || battle.state.elapsed - lastQuestionAt < 8) return;
-  question = deck.next(); lastQuestionAt = battle.state.elapsed;
+  if (!battle?.questionDue || !(deck instanceof QuestionDeck)) return;
+  if (campaign() && session.words.size === currentWords.length) return;
+  question = campaign() ? deck.nextMissing() : deck.next();
   battle.beginQuestion();
   void playQuestion(question);
 }
 
-async function playQuestion(q: Question): Promise<void> {
+async function playQuestion(q: Question, help = false): Promise<void> {
   const currentToken = token;
-  questionReady = false; audioPlaying = true; renderQuestion();
+  questionReady = false; audioPlaying = true;
+  if (!choice && practiceMode !== 'phrase' && !q.answered) expose([q.word.id]);
+  renderQuestion();
   try {
-    const [, completed] = await Promise.all([preloadImages([picture(q.word)]), audio.say(q.word)]);
-    if (!completed || token !== currentToken || question !== q) return;
+    if (choice || practiceMode === 'phrase') {
+      const play = q.answered || !choice || choice.mode === 'listen' || help;
+      if (!cardsReady) {
+        await Promise.all([preloadImages(q.options.map(picture)), play && audio.prepare([q.word])]);
+        if (token !== currentToken || question !== q) return;
+        cardsReady = true;
+        renderQuestion();
+      }
+      if (play) {
+        if (choice && !q.answered && (help || promptPlayed)) choice.helped = true;
+        if (!choice) expose([q.word.id]);
+        promptPlayed = true;
+        if (!await audio.say(q.word)) return;
+      }
+    } else {
+      const [, completed] = await Promise.all([preloadImages([picture(q.word)]), audio.say(q.word)]);
+      if (!completed) return;
+    }
+    if (token !== currentToken || question !== q) return;
     if (!q.answered) battle?.finishPrompt();
-    audioPlaying = false; questionReady = !q.answered && !battleSuspended; renderQuestion();
+    audioPlaying = false; questionReady = !q.answered && !battleSuspended;
+    if (session.supplement && q.correct && session.questions === currentWords.length) return advancePractice();
+    renderQuestion();
   } catch { if (token === currentToken && question === q) audioFailure(); }
 }
 
@@ -343,13 +602,31 @@ async function answer(id: string): Promise<void> {
   if (!q || q.answered || !questionReady || battleSuspended || document.hidden || !q.options.some(w => w.id === id)) return;
   if (view !== 'practice' && battle?.state.phase !== 'playing') return;
   const correct = id === q.word.id;
-  if (correct && battle && !battle.grantAmmo(q.id)) return;
+  if (correct) battle?.grantAmmo(q.id);
   battle?.endQuestion();
   q.answered = true; q.correct = correct; q.selectedId = id; questionReady = false;
-  const hadStar = progress.stats[q.word.id]?.starEarned;
-  recordFirstChoice(progress, q.word.id, correct, Date.now(), id);
-  if (!hadStar && progress.stats[q.word.id]?.starEarned) { session.stars.add(q.word.id); toast(`★ ${q.word.english} 获得练习星`); }
+  if (practiceMode === 'phrase') {
+    const scores = progress.phrases ??= { attempts: 0, correct: 0 };
+    if (scores.attempts < Number.MAX_SAFE_INTEGER) {
+      scores.attempts++;
+      if (correct) scores.correct++;
+    }
+  } else {
+    const hadStar = progress.stats[q.word.id]?.starEarned;
+    recordFirstChoice(progress, q.word.id, correct, Date.now(), id, choice);
+    if (!hadStar && progress.stats[q.word.id]?.starEarned) { session.stars.add(q.word.id); toast(`★ ${q.word.english} 获得练习星`); }
+  }
   session.questions++; session.words.add(q.word.id);
+  if (session.supplement || battle && campaign()) {
+    // Persist the answer and unlock together, before feedback can be interrupted.
+    const wasComplete = progress.completed.includes(currentLevel.id);
+    recordLessonWord(progress, currentLevel.id, q.word.id);
+    session.unlocked = !wasComplete && progress.completed.includes(currentLevel.id);
+    if (battle) {
+      showLessonCount();
+      if (session.words.size === currentWords.length) battle.finishLesson();
+    }
+  }
   if (correct) { session.first++; if (battle) feedbackRemaining = 1.4; }
   audio.effect(correct ? 'correct' : 'wrong'); persist(); drawBattle();
   if (correct) await playQuestion(q);
@@ -360,7 +637,7 @@ function updateMistakeContinue(): void {
   const button = document.querySelector<HTMLButtonElement>('#mistake-continue');
   if (button) {
     button.disabled = audioPlaying || !mistakeDelayDone || !mistakeAudioDone;
-    button.textContent = button.disabled ? '看一看，听完再继续…' : view === 'practice' ? '继续练习' : '继续守护';
+    button.textContent = button.disabled ? '看一看，听完再继续…' : (session.supplement || battle && campaign()) && session.words.size === currentWords.length ? '看看收获' : view === 'practice' ? '继续练习' : '继续守护';
   }
   document.querySelectorAll<HTMLButtonElement>('.compare-word').forEach(el => { el.disabled = audioPlaying || !mistakeAudioDone; });
 }
@@ -370,9 +647,10 @@ async function replayMistake(id: string): Promise<void> {
   const q = question;
   if (!q || (id !== q.word.id && id !== q.selectedId)) return;
   const currentToken = token;
+  expose([id]);
   audioPlaying = true; updateMistakeContinue();
   try {
-    if (!await audio.say(byId.get(id)!) || token !== currentToken || question !== q) return;
+    if (!await audio.say(q.options.find(w => w.id === id)!) || token !== currentToken || question !== q) return;
   } catch {
     if (token !== currentToken || question !== q) return;
     toast('这个词没能播完，可以再点一次');
@@ -384,12 +662,13 @@ async function showMistake(q: Question): Promise<void> {
   if (q !== question || q.correct || !q.answered || !q.selectedId) return;
   clearMistakeTimer(); mistakeDelayDone = false; mistakeAudioDone = false;
   const currentToken = ++token;
+  expose([q.word.id, q.selectedId]);
   audio.stop(); audioPlaying = true;
   const compare = (word: Word, label: string) => `<button class="compare-word" data-action="compare" data-id="${word.id}" disabled>
     <small>${label} ${soundIcon}</small>${wordImage(word, '', word.chinese)}<b lang="en">${word.english}</b><span class="ipa">${word.ipa}</span><span>${word.chinese}</span></button>`;
   showOverlay(`<h2>听一听，哪里不一样？</h2><div class="compare-pair">
-    ${compare(q.word, '题目里的词')}${compare(byId.get(q.selectedId)!, '刚才选的词')}</div>
-    <p>${view === 'practice' ? '' : '这题没有加能量。'}点两张卡片，可以分开听。</p>
+    ${compare(q.word, '题目里的词')}${compare(q.options.find(w => w.id === q.selectedId)!, '刚才选的词')}</div>
+    <p>点两张卡片，可以分开听。这个词以后再练。</p>
     <button id="mistake-continue" class="button primary" data-action="mistake-continue" disabled>看一看，听完再继续…</button>`);
   mistakeTimer = setTimeout(() => {
     mistakeTimer = null;
@@ -432,11 +711,12 @@ async function resume(): Promise<void> {
   if (view !== 'practice' && (view !== 'battle' || !battle || window.innerHeight > window.innerWidth)) return;
   if (view === 'battle' && !assetsReady) return prepareBattle();
   const currentToken = ++token;
+  const retryHelp = pauseReasons.has('resource') && choice?.mode === 'read' && promptPlayed && !question?.answered;
   const stillCurrent = () => token === currentToken && (view === 'practice' || view === 'battle');
   try {
     await audio.unlock();
     if (!stillCurrent()) return;
-    if (pauseReasons.has('resource') && question) {
+    if (pauseReasons.has('resource') && question && !choice && practiceMode !== 'phrase') {
       await Promise.all([preloadImages([picture(question.word)]), audio.prepare([question.word])]);
     }
   } catch { if (stillCurrent()) audioFailure(); return; }
@@ -447,7 +727,7 @@ async function resume(): Promise<void> {
   if (battleSuspended) return;
   const q = question; questionReady = false; audioPlaying = !!q;
   hideOverlay(); drawBattle(); startLoop();
-  if (q) await playQuestion(q);
+  if (q) await playQuestion(q, retryHelp);
 }
 
 function audioFailure(): void {
@@ -469,35 +749,54 @@ function sessionReport(rescues?: number): string {
 }
 
 function finish(): void {
-  stopLoop();
-  const state = battle!.state;
-  const won = state.phase === 'won';
-  const firstClear = won && !reviewMode && !progress.completed.includes(currentLevel.id);
-  if (won && !reviewMode) completeLevel(progress, currentLevel.id);
-  persist(); audio.stop(); if (won) audio.effect('win');
-  renderer?.dispose(); renderer = null;
-  view = 'result'; token++; question = null; audioPlaying = false;
-  const rescues = state.rescues.filter(available => !available).length;
+  const state = battle?.state;
+  const lesson = session.supplement || campaign();
   const missed = currentWords.filter(w => !session.words.has(w.id)).length;
-  const breached = state.zombies.reduce((first, z) => z.x < first.x ? z : first, { x: Infinity, row: -1 });
-  const advice = !won && breached.row >= 0 ? `第 ${breached.row + 1} 路的小车用过了。下次看到预警，先保护没有小车的路。`
-    : !session.questions ? '这次还没有答题。种下射手就能开始练单词。'
-    : rescues ? `小车帮了 ${rescues} 次忙。下次看好预警，优先保护小车用过的那一路。`
-    : '每条路的小车都还在！点下面的词，还能再听一遍。';
-  const next = won && !reviewMode && currentLevel.id < LEVELS.length;
+  const complete = lesson ? !missed : state?.phase === 'won' && state.openingRow === undefined;
+  const rescues = state?.rescues.filter(available => !available).length;
+  const next = lesson && complete && currentLevel.id < (animals ? 2 : LEVELS.length);
+  const title = lesson ? complete ? '本关 5 个词都练完啦！' : '还差 ' + missed + ' 个词就过关'
+    : !complete ? '下次再来守护吧' : runMode === 'special' ? '第 3 路挑战成功！' : '花园守住啦！';
+  const advice = lesson && missed ? '补练剩下的单词就好，不用重新守护。'
+    : session.supplement ? '补练完成！下面是这次的练习记录。'
+    : '点下面的词，可以再听一遍。';
+  leave(); view = 'result';
+  if (complete) audio.effect('win');
   app.innerHTML = `<div class="site-wrap journey" ${scenery()}>${header(true)}<main class="result-main">
-    <div class="result-badge">${image(won ? 'trophy' : 'seed')}</div>
-    <h1>${won ? '花园守住啦！' : '再试一次，会更熟悉'}</h1><p>${advice}</p>
+    <div class="result-badge">${image(complete ? 'trophy' : 'seed')}</div>
+    <h1>${title}</h1><p>${advice}</p>
+    ${reviewMode && complete ? lightLeaves() : ''}
     ${sessionReport(rescues)}
-    ${firstClear && currentLevel.id === 2 ? `<div class="unlock-card">${image('wall')}<div><span>新的植物伙伴</span><h3>坚果守卫已加入花园</h3><p>站在前面保护射手，让你多一点思考时间。</p></div></div>` : ''}
-    ${missed ? `<p>这组还有 ${missed} 个词没练到。想把这组练一遍吗？</p>` : ''}
+    ${session.unlocked && currentLevel.id === 2 ? `<div class="unlock-card">${image('wall')}<div><span>新的植物伙伴</span><h3>坚果守卫已加入花园</h3><p>站在前面保护射手，让你多一点思考时间。</p></div></div>` : ''}
+    ${!lesson ? `<p>本组练到 ${currentWords.length - missed} / ${currentWords.length} 词</p>` : ''}
     <div class="result-actions">
-      ${missed ? `<button class="button yellow" data-action="practice-level">补练这组 ${currentWords.length} 词</button>` : ''}
+      ${complete && lesson && !next && !animals ? '<button class="button yellow" data-action="recap">花园回顾</button>' : ''}
+      ${runMode !== 'full' ? `<button class="button" data-action="level" data-id="${currentLevel.id}">挑战完整关卡</button>` : ''}
+      ${missed ? `<button class="button primary" data-action="practice-level">补练剩余 ${lesson ? missed : Math.max(3, missed)} 个词</button>` : ''}
       ${next ? `<button class="button primary" data-action="level" data-id="${currentLevel.id + 1}">进入下一关</button>`
-        : `<button class="button primary" data-action="retry">${won ? '再守护一次' : '重新挑战'}</button>`}
-      ${!won ? '<button class="button yellow" data-action="slow-retry">慢一点再试</button>' : ''}
+        : '<button class="button" data-action="retry">再守护一次</button>'}
+      ${!complete ? '<button class="button yellow" data-action="slow-retry">慢一点再试</button>' : ''}
       <button class="button subtle" data-action="home">回到花园</button>
     </div></main>${footer()}</div>`;
+  watchCards();
+}
+
+function recap(): void {
+  if (!progress.completed.includes(24)) return;
+  leave(); view = 'result';
+  const mistakes = WORDS.filter(w => progress.stats[w.id]?.needsReview);
+  app.innerHTML = `<div class="site-wrap journey">${header(true)}<main class="result-main recap">
+    <div class="result-badge">${image('trophy')}</div><h1>十二座花园都练完啦！</h1>
+    <p>完成 24 关 · 见过 ${progress.seen.length} 个词 · 点亮 ${leafCount()} 片金叶</p>
+    <div class="album">${chapters.map(theme => image(theme)).join('')}</div>
+    <h2>${mistakes.length ? '易错词 · 点一点，再听听' : '暂时没有易错词'}</h2>
+    <div class="practiced-words">${mistakes.slice(0, 5).map(w => `<button class="word-chip" data-action="word-audio" data-id="${w.id}">${wordImage(w)}${w.english}${soundIcon}</button>`).join('')}</div>
+    <div class="result-actions">
+      ${selectErrorWords(available(), progress).length === 3 ? '<button class="button" data-action="errors">再练易错词</button>' : ''}
+      <button class="button primary" data-action="level" data-id="24">再玩第 24 关</button>
+      <button class="button" data-action="home">跳过，回花园</button>
+    </div></main>${footer()}</div>`;
+  watchCards();
 }
 
 function growth(id: string): string {
@@ -510,8 +809,20 @@ function growth(id: string): string {
 
 function collection(): void {
   leave(); view = 'collection';
-  const words = WORDS.filter(w => collectionTheme === 'all' || w.theme === collectionTheme);
-  app.innerHTML = `<div class="site-wrap">${header(true)}<main class="library-main"><div class="section-heading"><div><span class="eyebrow">MY LITTLE WORD COLLECTION</span><h1>我的单词图鉴</h1><p>点单词听读音。隔天第一次选对，单词会开花，再有一天选对就能结果。</p></div><div class="collection-total"><strong>${progress.seen.length}</strong><span>/ ${WORDS.length} 个词</span></div></div><div class="filter-tabs">${[['all', '全部单词'], ...Object.entries(THEMES)].map(([id, label]) => `<button class="${collectionTheme === id ? 'active' : ''}" data-action="filter" data-id="${id}">${label}</button>`).join('')}</div><div class="dictionary-grid">${words.map(w => { const seen = progress.seen.includes(w.id); return `<button class="dictionary-card theme-${w.theme} ${seen ? '' : 'undiscovered'}" data-action="word-audio" data-id="${w.id}" ${seen ? '' : 'disabled'}>${seen ? wordImage(w) : '<span class="unknown-word">?</span>'}<h2>${seen ? w.english : '等待发现'}</h2><span class="ipa">${seen ? w.ipa : '···'}</span><p>${seen ? w.chinese : '去花园认识新词吧'}</p>${seen ? growth(w.id) : '<span class="word-status">未遇见</span>'}</button>`; }).join('')}</div></main>${footer()}</div>`;
+  const words = available().filter(w => animals || collectionTheme === 'all' || w.theme === collectionTheme);
+  app.innerHTML = `<div class="site-wrap">${header(true)}<main class="library-main"><div class="section-heading"><div><span class="eyebrow">MY LITTLE WORD COLLECTION</span><h1>我的单词图鉴</h1><p>点单词听读音。隔天第一次选对，单词会开花，再有一天选对就能结果。</p></div><div class="collection-total"><strong>${progress.seen.length}</strong><span>/ ${WORDS.length} 个词</span></div></div><div class="filter-tabs">${[['all', animals ? '动物 · 离线' : '全部单词'], ...Object.entries(THEMES)].slice(0, animals ? 1 : undefined).map(([id, label]) => `<button class="${collectionTheme === id ? 'active' : ''}" data-action="filter" data-id="${id}">${label}</button>`).join('')}</div><div class="dictionary-grid">${words.map(w => { const seen = progress.seen.includes(w.id); return `<button class="dictionary-card theme-${w.theme} ${seen ? '' : 'undiscovered'}" data-action="word-audio" data-id="${w.id}" ${seen ? '' : 'disabled'}>${seen ? wordImage(w) : '<span class="unknown-word">?</span>'}<h2>${seen ? w.english : '等待发现'}</h2><span class="ipa">${seen ? w.ipa : '···'}</span><p>${seen ? w.chinese : '去花园认识新词吧'}</p>${seen ? growth(w.id) : '<span class="word-status">未遇见</span>'}</button>`; }).join('')}</div></main>${footer()}</div>`;
+  watchCards();
+}
+
+function family(): void {
+  leave(); view = 'family';
+  let cached = false;
+  try { cached = !!navigator.serviceWorker?.controller; } catch { /* Site storage disabled */ }
+  app.innerHTML = `<div class="site-wrap">${header(true)}${template('family-page', {
+    one: slot === 1, two: slot === 2, slot, done: progress.completed.length, seen: progress.seen.length,
+    status: import.meta.env.MODE === 'development' ? '请在构建预览中准备离线包。'
+      : cached ? '离线包已启用。缺少资源时请联网修复。' : '需使用 HTTPS 或本机预览。',
+  })}${footer()}</div>`;
 }
 
 function parent(): void {
@@ -520,26 +831,36 @@ function parent(): void {
   const total = stats.reduce((sum, s) => sum + s.attempts, 0);
   const correct = stats.reduce((sum, s) => sum + s.firstCorrect, 0);
   const today = studySummary(progress);
-  const ready = eligibleReviewWords(WORDS, progress).length >= 3;
-  const summary = (title: string, value: string | number, note: string) =>
-    `<article><span>${title}</span><strong>${value}</strong><p>${note}</p></article>`;
+  if (animals) today.confusions = today.confusions.filter(c => [c.target, c.selected].every(id => byId.get(id)?.theme === 'animals'));
+  const scores = firstChoiceSummary(progress);
+  const ratio = (s: typeof scores.listen) => s.attempts ? `${s.correct} / ${s.attempts}` : '—';
+  const ready = eligibleReviewWords(available(), progress).length >= 3;
+  const trends = trendSummary(progress);
+  const chart = (pair: typeof trends.read) => pair ? pair.map((item, i) => template('trend-row', {
+    period: i ? '近 14 天' : '前 14 天', days: item.days, score: ratio(item), percent: 100 * item.correct / item.attempts,
+  })).join('') : '<p>样本不足</p>';
   const pair = (id: string) => `<button class="word-chip" data-action="word-audio" data-id="${id}">${wordImage(byId.get(id)!)}${byId.get(id)!.english}${soundIcon}</button>`;
   app.innerHTML = `<div class="site-wrap">${header(true)}<main class="parent-main">
-    <div class="section-heading"><div><span class="eyebrow">A LITTLE WINDOW INTO THEIR GROWTH</span><h1>家长小站</h1>
-    <p>先看今天练过哪些词，再看隔天第一次还能认出多少。</p></div>${image('sunflower', 'parent-mascot')}</div>
-    <div class="parent-stats">
-      ${summary('今天练过的不同单词', today.todayWords, today.todayAttempts ? `今天答对 ${today.todayCorrect} / ${today.todayAttempts} 题` : '今天还没有作答')}
-      ${summary('隔天首答选对的词', today.delayedAttempts ? `${today.delayedCorrect} / ${today.delayedAttempts}` : '—', today.delayedAttempts ? '以前练过的词，今天仅计第一次作答' : '今天还没练到以前答过的词')}
-      ${summary('建议复习的词', today.due, '包含答错和到期的词，重复只算一次')}
-    </div>
+    ${template('parent-summary', {
+      slot, words: today.todayWords, due: today.due,
+      today: today.todayAttempts ? `今天答对 ${today.todayCorrect} / ${today.todayAttempts} 题` : '今天还没有作答',
+      delayed: today.delayedAttempts ? `${today.delayedCorrect} / ${today.delayedAttempts}` : '—',
+      previous: today.delayedAttempts ? '以前练过的词，今天仅计第一次作答' : '今天还没练到以前答过的词',
+      listen: ratio(scores.listen), read: ratio(scores.read), helped: ratio(scores.helped),
+      listening: chart(trends.listen), reading: chart(trends.read), checked: !!progress.suggestions,
+    })}
     <section class="review-section"><div><h2>${today.due ? '先练几个需要回顾的词' : '再和认识的单词见个面'}</h2>
       <p>${!ready ? '先在一个主题里认识至少三个词。' : today.confusions.length ? '先听下面常选错的一对，指一指对应的图片，再让孩子自己选。' : '可以先轻松练一组，再请孩子在生活中找一个见过的词。'}</p></div>
       <div class="review-buttons"><button class="button primary" data-action="practice" ${ready ? '' : 'disabled'}>轻松练</button>
       <button class="button" data-action="review" ${ready ? '' : 'disabled'}>复习守护战</button></div></section>
     ${today.confusions.length ? `<section class="confusions"><h2>常混淆的词</h2>
       ${today.confusions.slice(0, 5).map(c => `<div>题目是 ${pair(c.target)} 选成 ${pair(c.selected)} 共 ${c.count} 次</div>`).join('')}</section>` : ''}
+    ${previewPhrases && !animals ? `<section class="review-section"><div><h2>野餐短语 · ${progress.phrases ? '累计答对 ' + ratio(progress.phrases) : '尚未练习'}</h2>
+      <p>6 个场景，独立计分。图义与发音待审校，仅供内部测试。</p></div>
+      <button class="button" data-action="phrase">听短语选图</button></section>` : ''}
     <p class="totals">累计见过 ${progress.seen.length} / ${WORDS.length} 词 · ${total ? `答对 ${correct} / ${total} 题（${Math.round(correct / total * 100)}%）` : '还没有作答'} · 有效战斗 ${Math.floor(progress.seconds / 60)} 分 ${Math.floor(progress.seconds % 60)} 秒</p>
-    <div class="progress-table-wrap"><table><thead><tr><th>单词</th><th>作答题次</th><th>首次选对</th><th>练习星 / 旧版提示</th><th>最近情况</th></tr></thead><tbody>${WORDS.filter(w => progress.seen.includes(w.id)).map(w => { const s = progress.stats[w.id]; return `<tr><td><button class="table-word" data-action="word-audio" data-id="${w.id}">${wordImage(w)}<span><b>${w.english}</b><small class="ipa">${w.ipa}</small></span></button></td><td>${s?.attempts ?? 0}</td><td>${s?.firstCorrect ?? 0}</td><td>${s?.starEarned ? '★' : '—'} / ${s?.assisted ?? 0}</td><td><span class="word-status ${s?.needsReview ? 'review' : ''}">${s ? s.needsReview ? '需复习' : '最近首次选对' : '已见过'}</span></td></tr>`; }).join('') || '<tr><td colspan="5" class="empty-state">还没有学习记录。从第一个花园开始吧。</td></tr>'}</tbody></table></div><div class="parent-notes"><p>每词连续两次间隔正确获得练习星。以后答错保留星星，重新列入复习。练习星不表示已经掌握。</p><p>种子代表见过，发芽代表答过，长叶代表获得练习星。有 1 天或至少 2 天隔天首答正确，分别显示开花或结果。保留到过的最高阶段。</p><p>今日统计从新版开始记录。想看看隔天还记得多少，可以在看学习卡或图鉴之前先做轻松练。常混淆列出累计同方向错选至少两次的前五对。</p><p>这里记录的是<strong>图片与声音辅助下的选词表现</strong>，不等同于独立认读、听力或音标掌握程度。</p><p>进度只保存在当前浏览器。清除网站数据或更换浏览器后，记录不会自动同步。</p><p>${saveMessage() || '本机记录可用。每次作答后自动保存，失败重试不清空学习记录。'}</p></div></main>${footer()}</div>`;
+    <div class="progress-table-wrap"><table><thead><tr><th>单词</th><th>作答题次</th><th>首次选对</th><th>练习星 / 旧版提示</th><th>最近情况</th></tr></thead><tbody>${available().filter(w => progress.seen.includes(w.id)).map(w => { const s = progress.stats[w.id]; return `<tr><td><button class="table-word" data-action="word-audio" data-id="${w.id}">${wordImage(w)}<span><b>${w.english}</b><small class="ipa">${w.ipa}</small></span></button></td><td>${s?.attempts ?? 0}</td><td>${s?.firstCorrect ?? 0}</td><td>${s?.starEarned ? '★' : '—'} / ${s?.assisted ?? 0}</td><td><span class="word-status ${s?.needsReview ? 'review' : ''}">${s ? s.needsReview ? '需复习' : '最近首次选对' : '已见过'}</span></td></tr>`; }).join('') || '<tr><td colspan="5" class="empty-state">还没有学习记录。从第一个花园开始吧。</td></tr>'}</tbody></table></div><div class="parent-notes">${template('parent-notes', {})}<p>${saveMessage() || '本机记录可用。每次作答后自动保存，失败重试不清空学习记录。'}</p></div></main>${footer()}</div>`;
+  watchCards();
 }
 
 function toast(message: string): void {
@@ -559,12 +880,47 @@ function checkOrientation(): void {
 app.addEventListener('click', event => {
   const button = (event.target as Element).closest<HTMLElement>('[data-action]');
   if (!button || button instanceof HTMLButtonElement && button.disabled) return;
-  const action = button.dataset.action; const id = button.dataset.id ?? '';
+  const action = button.dataset.action ?? ''; const id = button.dataset.id ?? '';
   if (storageStatus === 'conflict' && action !== 'reload') { toast(saveMessage()); return; }
+  if (view === 'battle' && battle && window.innerHeight > window.innerWidth && action !== 'reload') {
+    if (action === 'portrait-exit') home();
+    return;
+  }
   if ((view === 'battle' || view === 'practice') && document.querySelector('.overlay-backdrop') && !button.closest('.overlay-backdrop')) return;
   if (action === 'reload') window.location.reload();
   else if (action === 'home') home();
+  else if (action === 'family') family();
+  else if (action === 'suggest' && view === 'parent') {
+    progress.suggestions = !progress.suggestions;
+    button.setAttribute('aria-pressed', String(progress.suggestions));
+    persist();
+  }
+  else if (action === 'all') { animals = !navigator.onLine; home(); }
+  else if (view === 'family' && ['switch', 'export', 'import', 'restore', 'cancel', 'install', 'animals'].includes(action)) {
+    if (action === 'animals') { animals = true; home(); }
+    else if (action === 'install') {
+      if (import.meta.env.MODE === 'development') toast('请在构建预览中准备离线包');
+      else void prepareOffline(button as HTMLButtonElement);
+    } else if (action === 'export' && storageStatus !== 'corrupt') download(progress, slot);
+    else if (action === 'cancel') family();
+    else if (storageStatus !== 'ok' && !(action === 'switch' && storageStatus === 'corrupt')) toast(saveMessage());
+    else if (action === 'import') {
+      restore = undefined;
+      chooseBackup(ids, storage, slot, commit => { restore = commit; });
+    } else {
+      if (action === 'restore') {
+        if (!restore?.()) { toast('恢复失败，原档已保留。请刷新后重试。'); return; }
+      } else {
+        try { sessionStorage.setItem(selection, id); } catch { toast('浏览器暂时无法切换档案'); return; }
+        slot = id === '2' ? 2 : 1;
+      }
+      collectionTheme = 'all'; practiceMode = 'mixed'; slowMode = false;
+      readProfile();
+      home();
+    }
+  }
   else if (action === 'level') void openLevel(Number(id));
+  else if (action === 'recap') recap();
   else if (action === 'collection') collection();
   else if (action === 'parent') parent();
   else if (action === 'filter') { collectionTheme = id; collection(); }
@@ -574,48 +930,68 @@ app.addEventListener('click', event => {
     button.innerHTML = soundIcon + (progress.sfx ? '' : '<i class="muted-mark"></i>');
     toast(progress.sfx ? '游戏音效已开启' : '游戏音效已关闭，单词仍可点读');
   }
-  else if (action === 'word-audio') { const w = byId.get(id); if (w && progress.seen.includes(id)) void audio.say(w).catch(() => toast('声音加载失败，请检查网络后再点一次')); }
-  else if (action === 'learn-audio' && view === 'learn' && !document.hidden) { if (!learnReady) renderLearn(); else void audio.say(currentWords[learnIndex]).catch(() => toast('声音播放失败，请重试')); }
-  else if (action === 'learn-next' && view === 'learn' && learnReady && !document.hidden) { if (++learnIndex >= currentWords.length) void prepareBattle(); else renderLearn(); }
+  else if (action === 'word-audio') { const w = byId.get(id); if (w && progress.seen.includes(id)) { expose([id]); void audio.say(w).catch(() => toast('声音加载失败，请检查网络后再点一次')); } }
+  else if (action === 'learn-audio' && view === 'learn' && !document.hidden) { exposeVisible(); if (!learnReady) renderLearn(); else void audio.say(currentWords[learnIndex]).catch(() => toast('声音播放失败，请重试')); }
+  else if (action === 'learn-next' && view === 'learn' && learnReady && !document.hidden) { exposeVisible(); if (++learnIndex >= currentWords.length) void prepareBattle(); else renderLearn(); }
   else if (action === 'retry-load') void prepareBattle();
+  else if (action === 'route' && assetsReady && battle?.state.phase === 'ready' && !battleSuspended && !document.hidden &&
+    currentLevel.id >= 6 && (id === 'full' || id === 'short' || id === 'special' && currentLevel.id === 6)) {
+    runMode = id;
+    createBattle();
+    showLessonCount(); drawBattle();
+    document.querySelectorAll<HTMLElement>('.route-option').forEach(el => el.setAttribute('aria-pressed', String(el === button)));
+  }
+  else if (action === 'speed' && !document.hidden && (view === 'learn' || battle?.state.phase === 'ready' && !battleSuspended)) {
+    slowMode = id === '1';
+    if (battle) {
+      battle.state.slow = slowMode;
+      document.querySelector('#speed-label')!.textContent = slowMode ? '慢一点模式' : 'WORD GARDEN';
+    }
+    document.querySelectorAll<HTMLElement>('.speed-option').forEach(option => option.setAttribute('aria-pressed', String(option.dataset.id === id)));
+  }
+  else if (action === 'guide' && battle && !battleSuspended && !document.hidden && window.innerWidth >= window.innerHeight) {
+    setGuide(!guiding);
+    drawBattle();
+  }
   else if (action === 'begin') begin();
   else if (action === 'pause') pause();
   else if (action === 'resume') void resume();
   else if (action === 'answer') void answer(id);
   else if (action === 'mistake-continue') continueMistake();
   else if (action === 'compare') void replayMistake(id);
+  else if (previewPhrases && action === 'phrase') startPractice('phrase');
+  else if (previewPhrases && action === 'phrase-audio') {
+    expose([id]);
+    void audio.say(PHRASES.find(w => w.id === id)!).catch(() => toast('声音加载失败，请再点一次'));
+  }
   else if (action === 'practice') startPractice();
-  else if (action === 'practice-level' && view === 'result') startPractice(true);
+  else if ((action === 'listen' || action === 'read') && view === 'home') startPractice(action);
+  else if (action === 'errors' && view === 'result') startPractice('mixed', 'errors');
+  else if (action === 'practice-level' && view === 'result') {
+    if (campaign()) currentWords = currentWords.filter(word => !session.words.has(word.id));
+    startPractice('mixed', campaign() ? 'lesson' : 'missed');
+  }
   else if (action === 'practice-next' && question?.correct) advancePractice();
-  else if ((action === 'collect-sun' || action === 'gather-all') && battle && !battleSuspended && !document.hidden && window.innerWidth >= window.innerHeight) {
-    const ids = action === 'gather-all' ? battle.state.suns.map(sun => sun.id) : [id];
-    for (const sunId of ids) battle.collectSun(sunId);
-    drawBattle();
-  }
-  else if (action === 'shovel' && !battleSuspended) { selectedPlant = selectedPlant === 'shovel' ? null : 'shovel'; drawBattle(); }
-  else if (action === 'question-audio' && question && questionReady && !audioPlaying && !battleSuspended && !document.hidden) {
-    battle?.beginReplay();
-    void playQuestion(question);
-  }
-  else if (action === 'select-plant' && !battleSuspended && window.innerWidth >= window.innerHeight && Object.hasOwn(PLANT_RULES, id) && plantUnlocked(id as PlantKind)) {
-    selectedPlant = id as PlantKind; drawBattle();
-  }
-  else if (action === 'plant' && battle && !battleSuspended && !document.hidden && window.innerWidth >= window.innerHeight) {
-    if (!selectedPlant) { toast('先点左边的植物卡片'); return; }
-    const [row, col] = id.split(',').map(Number);
-    if (selectedPlant === 'shovel') { if (battle.removePlant(row, col)) { selectedPlant = null; drawBattle(); } }
-    else if (battle.plant(selectedPlant, row, col)) {
-      if (selectedPlant === 'shooter' && !progress.tutorialDone) {
-        progress.tutorialDone = true; persist();
-        toast('听完再选，答对加 1 点齐射能量');
-      }
+  else if (action === 'lane' && battle && !battleSuspended && !document.hidden && (!question || question.answered)) {
+    if (battle.selectRow(Number(id))) {
+      if (guiding) setGuide(false);
+      if (!progress.tutorialDone) { progress.tutorialDone = true; persist(); }
       audio.effect('plant'); drawBattle();
     }
-    else toast(battle.state.plants.some(p => p.row === row && p.col === col) ? '这里已经有植物啦，选一块空地吧' : battle.state.cardCooldowns[selectedPlant] > 0 ? '植物卡片还在冷却，等一会儿再种' : '阳光还不够，点掉落的阳光来收集');
+  }
+  else if (action === 'question-audio' && question && questionReady && !audioPlaying && !battleSuspended && !document.hidden) {
+    battle?.beginReplay();
+    void playQuestion(question, true);
+  }
+  else if (action === 'picture-help' && (choice || practiceMode === 'phrase') && question && questionReady && !battleSuspended && !document.hidden) {
+    showLabels = true;
+    if (choice) choice.helped = true;
+    expose(question.options.map(w => w.id));
+    renderQuestion();
   }
   else if (action === 'review') void openLevel(1, true);
-  else if (action === 'retry') void openLevel(currentLevel.id, reviewMode, slowMode);
-  else if (action === 'slow-retry') void openLevel(currentLevel.id, reviewMode, true);
+  else if (action === 'retry') void openLevel(currentLevel.id, reviewMode, slowMode, runMode);
+  else if (action === 'slow-retry') void openLevel(currentLevel.id, reviewMode, true, runMode);
 });
 
 let previousTime = 0;
@@ -644,13 +1020,16 @@ function frame(now: number): void {
     }
     if (battle.state.phase === 'playing' || battle.state.phase === 'won') feedbackRemaining = Math.max(0, feedbackRemaining - dt);
     if (battle.state.phase === 'lost' || battle.state.phase === 'won' && feedbackRemaining === 0 && !audioPlaying) finish();
-    else if ((!question || question.answered && feedbackRemaining === 0 && !audioPlaying) && battle.canAsk) nextQuestion();
+    else if (!question || question.answered && feedbackRemaining === 0 && !audioPlaying) {
+      if (question) { question = null; renderWaiting(); }
+      nextQuestion();
+    }
     if (view === 'battle') drawBattle();
   }
   if (view === 'battle' && battle && !battleSuspended && ['playing', 'won'].includes(battle.state.phase)) frameId = requestAnimationFrame(frame);
 }
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) return;
+  if (!document.hidden) { exposeVisible(); return; }
   if (view === 'battle' || view === 'practice') pause('background');
   if (view === 'learn' && !learnReady) {
     token++;
@@ -658,10 +1037,19 @@ document.addEventListener('visibilitychange', () => {
   }
   audio.stop(); persist();
 });
-window.addEventListener('pagehide', persist);
+window.addEventListener('pagehide', () => { exposeVisible(); persist(); });
 window.addEventListener('resize', checkOrientation);
+function networkChanged(): void {
+  animals = !navigator.onLine;
+  if (storageStatus === 'conflict') return;
+  if (view === 'home') home();
+  if (view === 'collection') collection();
+  if (view === 'parent') parent();
+}
+window.addEventListener('online', networkChanged);
+window.addEventListener('offline', networkChanged);
 window.addEventListener('storage', event => {
-  if (event.storageArea !== localStorage || event.key !== null && (event.key !== STORAGE_KEY || event.oldValue === event.newValue)) return;
+  if (event.storageArea !== localStorage || event.key !== null && (event.key !== storage?.key || event.oldValue === event.newValue)) return;
   storageStatus = 'conflict';
   if (view === 'battle' || view === 'practice') pause('storage');
   token++; stopLoop(); battleSuspended = true;

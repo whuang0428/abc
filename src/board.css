@@ -1,6 +1,6 @@
 /* Keep the three feedback areas separate: inventory, lane warning, last action. */
 .play-header .play-logo { min-height: 48px; }
-.play-logo small, .wave-meter > span, .ammo-counter, .board-caption, .board-bottom, .tray-title {
+.play-logo small, .wave-meter > span, .ammo-counter, .board-caption, .board-bottom {
   color: #395638;
   font-size: 13px;
 }
@@ -14,7 +14,7 @@
 }
 #battle-event { font-weight: 700; }
 
-/* The stripe follows the closest live threat. Dashed cells mark the next arrival. */
+/* The stripe follows the closest live threat. Dashed lines mark the next arrival. */
 #danger {
   color: #8a3009;
   font-size: 13px;
@@ -37,7 +37,8 @@
   pointer-events: none;
   position: absolute;
   top: 100%;
-  width: 100%;
+  left: var(--rail);
+  width: calc(100% - var(--rail));
   height: calc(100% / var(--rows));
   border: 3px solid #bb4a11;
   box-shadow: inset 0 0 0 2px #ffda78;
@@ -68,86 +69,49 @@
   background: linear-gradient(90deg, transparent, #fbffad);
 }
 
-.sun-counter.gather-all {
-  min-height: 48px;
-  padding: 3px 7px;
-  border-color: #927120;
-  gap: 5px;
-  white-space: nowrap;
+/* Numbered roads replace individual plant slots. All lawn layers share the same origin. */
+.battle-board {
+  --rail: clamp(44px, 5vw, 68px);
+  --garage: clamp(41px, 5.6vw, 72px);
+  --lawn: calc(var(--rail) + var(--garage));
 }
-.gather-all strong { min-width: 4ch; }
-#gather-hint {
-  background: #714511;
-  color: #fff9df;
-  font-size: 13px;
-  font-weight: 800;
-  padding: 4px;
-  min-width: 68px;
-  border-radius: 3px;
+.board-tiles { grid-template-columns: 1fr; }
+.battle-entities, .rescue-lanes { left: var(--lawn); }
+.lane-choice {
+  padding: 0;
+  border: 0;
+  position: relative;
+  display: flex;
+  align-items: center;
+  touch-action: manipulation;
 }
-.gather-all:disabled { background: #f5edca; border-color: #c7bc85; opacity: 1; }
-.gather-all:disabled #gather-hint { background: transparent; color: #665925; }
-.gather-all:enabled:active { background: #ffcb4d; }
-
-.plant-card.selected, .shovel-card.selected { border-color: #88621d; }
-.plant-card.selected::after {
-  background: #704708;
-  color: white;
-  width: 18px;
-  font-size: 14px;
-  line-height: 18px;
-}
-.plant-card > span { font-size: 12px; color: #66511d; }
-.plant-card strong { font-size: 13px; }
-.plant-card.too-expensive:not(.unavailable), .plant-card.unavailable { opacity: 1; }
-.plant-card.too-expensive > img, .plant-card.unavailable > img { opacity: .58; }
-.plant-card .card-cooldown {
-  font-size: 12px;
-  font-weight: 800;
-  background: #fffbea;
-  color: #70350d;
-  border: 1px solid #ba9450;
-  border-radius: 2px;
-}
-.plant-card.cooling .card-cooldown { color: white; background: #55432a; }
-
-/* The plus and the used-cart cross stay visible even without hover or motion. */
-.plant-slot.can-plant:not(.occupied) > span,
-.plant-slot.can-plant:not(.occupied):hover > span {
-  opacity: 1;
-  color: #36552c;
-  background: #e4f3b9;
-  border: 1px dashed #466526;
-  font-size: 21px;
-  line-height: 26px;
-  width: 28px;
-}
-.plant-slot.can-remove { outline: 3px dashed #803708; outline-offset: -5px; cursor: pointer; }
-.plant-slot.warned { border-block: 2px dashed #994714; }
-.plant-slot:focus-visible { outline-offset: -4px; outline-color: #283c24; }
-.rescue.used { filter: none; opacity: 1; }
-.rescue.used img { filter: grayscale(1); opacity: .5; }
-.rescue.used::after {
-  content: '×';
-  position: absolute;
-  right: 0;
-  top: 0;
-  width: 18px;
-  line-height: 18px;
-  text-align: center;
+.lane-choice:disabled { opacity: 1; -webkit-text-fill-color: currentColor; }
+.lane-choice > span { pointer-events: none; }
+.lane-flag {
+  width: var(--rail);
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  position: relative;
+  isolation: isolate;
+  font-size: clamp(17px, 2vw, 24px);
   font-weight: 900;
-  font-size: 18px;
-  color: white;
-  background: #873513;
+  font-variant-numeric: tabular-nums;
 }
+.rescue-lanes { container-type: size; }
+.rescue {
+  --cart-size: min(var(--garage) - 5px, 86cqh / var(--rows));
+  width: var(--cart-size);
+  height: var(--cart-size);
+  transform: translate(-106%, -50%);
+}
+.rescue.used { display: none; }
 
 @media (max-height: 680px) and (orientation: landscape) {
-  .plant-card { padding: 1px; }
-  .plant-card strong, .plant-card > span { font-size: 12px; }
   .board-caption, .board-bottom { line-height: 1.3; }
 }
 @media (max-width: 800px) {
-  .board-bottom > span + span, .play-logo small, .gather-all img { display: none; }
+  .board-bottom > span + span, .play-logo small { display: none; }
   .board-caption { gap: 6px; }
   .board-caption #danger:not(:empty) { display: block; }
 }

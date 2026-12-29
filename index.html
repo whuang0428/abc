@@ -10,6 +10,82 @@
   </head>
   <body>
     <div id="app"></div>
+    <template id="offline-note">
+      <div class="offline-note">动物花园 · 仅第 1、2 关 <button class="nav-button" data-action="all">联网后查看全部</button></div>
+    </template>
+    <template id="parent-notes">
+      <p>每词连续两次间隔正确获得练习星。以后答错保留星星，重新列入复习。练习星不表示已经掌握。</p>
+      <p>种子代表见过，发芽代表答过，长叶代表获得练习星。有 1 天或至少 2 天隔天首答正确，分别显示开花或结果。保留到过的最高阶段。</p>
+      <p>今日统计从新版开始记录。想看看隔天还记得多少，可以在看学习卡或图鉴之前先做轻松练。常混淆列出累计同方向错选至少两次的前五对。</p>
+      <p>选图只统计有可靠跨日记录的词。综合练习和战斗提供图音提示。三选一表现不代表已经掌握。</p>
+      <p>进度只保存在当前浏览器。清除网站数据或更换浏览器后，记录不会自动同步。</p>
+    </template>
+    <template id="family-page">
+      <main class="family-main">
+        <span class="eyebrow">我的花园 · 仅保存在这台设备</span>
+        <h1>谁来守护花园？</h1>
+        <div class="slots">
+          <button data-action="switch" data-id="1" aria-pressed="{{one}}"><img src="./garden/sunflower.webp" alt="">档案 1</button>
+          <button data-action="switch" data-id="2" aria-pressed="{{two}}"><img src="./garden/shooter.webp" alt="">档案 2</button>
+        </div>
+        <p>当前为档案 {{slot}} · 已完成 {{done}} 关，见过 {{seen}} 词。切换只影响本标签页。</p>
+        <section>
+          <h2>档案 {{slot}} · 本地备份</h2>
+          <p>请家长操作。先导出当前记录，再选择本机 JSON 文件核对。确认后才会替换本档。</p>
+          <div class="family-actions">
+            <button class="button" data-action="export">导出档案 {{slot}}</button>
+            <button class="button" data-action="import">选择备份预览</button>
+            <input type="file" accept=".json,application/json" id="backup" hidden>
+          </div>
+          <div id="preview" role="status"></div>
+        </section>
+        <section>
+          <h2>离线花园 · 动物</h2>
+          <p>联网准备第 1、2 关的 10 个词、发音和战斗画面。完成后可断网重开本页，两个档案都能玩。网站数据被清除后需重新准备。</p>
+          <div class="family-actions">
+            <button class="button" data-action="install">准备、更新或修复</button>
+            <button class="button" data-action="animals">只玩动物</button>
+          </div>
+          <p role="status" id="pack">{{status}}</p>
+        </section>
+      </main>
+    </template>
+    <template id="confirm-backup">
+      <h3>备份来自档案 {{from}}</h3>
+      <p>已完成 {{done}} 关 · 见过 {{seen}} 词 · 金叶 {{leaves}} 片。将替换本机档案 {{slot}} 的全部进度和设置，无法撤销。</p>
+      <div class="family-actions">
+        <button class="button" data-action="cancel">取消</button>
+        <button class="button" data-action="restore">确认替换档案 {{slot}}</button>
+      </div>
+    </template>
+    <template id="parent-summary">
+      <div class="section-heading"><div><span class="eyebrow">本机档案 {{slot}}</span><h1>家长小站</h1>
+        <p>先看今天练过哪些词，再看隔天第一次还能认出多少。</p></div>
+        <button class="button" data-action="family">档案与备份</button>
+      </div>
+      <div class="parent-stats">
+        <article><span>今天练过的不同单词</span><strong>{{words}}</strong><p>{{today}}</p></article>
+        <article><span>隔天首答选对的词</span><strong>{{delayed}}</strong><p>{{previous}}</p></article>
+        <article><span>建议复习的词</span><strong>{{due}}</strong><p>包含答错和到期的词，重复只算一次</p></article>
+      </div>
+      <h2>隔天首次 · 选图练习</h2><p>只看今天第一次作答。先翻词卡、重听或求助会单列，横线表示暂无样本。</p>
+      <div class="parent-stats">
+        <article><span>听音选图</span><strong>{{listen}}</strong><p>无额外提示 · 只听一次</p></article>
+        <article><span>看词选图</span><strong>{{read}}</strong><p>无额外提示 · 自己认读</p></article>
+        <article><span>有提示</span><strong>{{helped}}</strong><p>合计有提示的两种选图题</p></article>
+      </div>
+      <section class="trends">
+        <h2>近 28 天 · 隔天首次选图</h2>
+        <p>只计无提示的隔天首答，每词每天一次。分开对比前 14 天和最近 14 天（含今天）。每段至少 3 个作答日、6 题才显示，题目可能不同。</p>
+        <div class="trend-grid"><div><h3>听音选图</h3>{{listening}}</div><div><h3>看词选图</h3>{{reading}}</div></div>
+        <button class="button" data-action="suggest" aria-pressed="{{checked}}">慢速建议</button>
+        <p>有足够样本且任一项近 14 天答对不足六成时，开战前会给出提示。普通速度仍为默认，孩子每局都能自己选。</p>
+      </section>
+    </template>
+    <template id="trend-row">
+      <p>{{period}} · {{days}} 天 · 答对 {{score}}</p>
+      <div class="bar" aria-hidden="true"><i style="width:{{percent}}%"></i></div>
+    </template>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

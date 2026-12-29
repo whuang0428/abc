@@ -1,7 +1,18 @@
+import { LEVELS } from './content.ts';
+
 export const STORAGE_KEY = 'word-garden:progress:v2';
 export const LEGACY_STORAGE_KEY = 'word-garden:progress:v1';
 
 const INTERVALS = [1, 3, 7, 14, 30];
+const PERIOD = 14;
+
+export type PracticeMode = 'mixed' | 'listen' | 'read';
+interface Choice {
+  mode: PracticeMode;
+  startDay: number;
+  helped: boolean;
+  reserved?: boolean;
+}
 
 /** Keep one daily snapshot per word, without storing a history of play times. */
 interface DailyStudy {
@@ -12,6 +23,8 @@ interface DailyStudy {
   recalls: number;
   step: number;
   dueDay: number;
+  // The first result and date are already in delayed and day. Null excludes unknown evidence.
+  sample?: { days: number; mode: PracticeMode; helped: boolean | null };
 }
 
 export interface WordStat {
@@ -23,18 +36,24 @@ export interface WordStat {
   reviewStreak: number;
   starEarned: boolean;
   daily?: DailyStudy;
+  exposedDay?: number;
   confusions?: Record<string, number>;
 }
 
 export interface Progress {
   version: 2;
   completed: number[];
+  pendingLesson?: { level: number; words: string[] };
   seen: string[];
   stats: Record<string, WordStat>;
   seconds: number;
   tutorialDone: boolean;
   sfx: boolean;
   recentAnswered: string[];
+  leaves?: number[];
+  phrases?: { attempts: number; correct: number };
+  suggestions?: boolean;
+  history?: [day: number, listen: number, listenCorrect: number, read: number, readCorrect: number][];
 }
 
 export function freshProgress(): Progress {
@@ -45,7 +64,7 @@ function nonNegative(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER;
 }
 
-type LegacyStat = Omit<WordStat, 'reviewStreak' | 'starEarned' | 'daily' | 'confusions'>;
+type LegacyStat = Omit<WordStat, 'reviewStreak' | 'starEarned' | 'daily' | 'confusions' | 'exposedDay'>;
 type LegacyProgress = Omit<Progress, 'version' | 'stats' | 'recentAnswered'> & { version: 1; stats: Record<string, LegacyStat> };
 
 function validBase(value: unknown, ids: Set<string>, version: 1 | 2): value is LegacyProgress | Progress {
@@ -68,6 +87,8 @@ function validBase(value: unknown, ids: Set<string>, version: 1 | 2): value is L
 }
 
 function validStudy(s: WordStat, id: string, ids: Set<string>): boolean {
+  if (s.exposedDay !== undefined && (!Number.isSafeInteger(s.exposedDay) ||
+    s.exposedDay < -1 || s.exposedDay > 100_000_000 || !s.attempts)) return false;
   const d = s.daily;
   if (d !== undefined) {
     if (!d || typeof d !== 'object' || Array.isArray(d) ||
@@ -80,6 +101,12 @@ function validStudy(s: WordStat, id: string, ids: Set<string>): boolean {
       d.step < 0 || d.step >= INTERVALS.length || d.dueDay <= d.day || d.dueDay > d.day + INTERVALS[d.step] ||
       (d.delayed !== null && (typeof d.delayed !== 'boolean' || d.attempts >= s.attempts ||
         (d.delayed ? !d.correct || !d.recalls : d.correct === d.attempts)))) return false;
+    const sample = d.sample;
+    if (sample !== undefined && (!sample || !Number.isInteger(sample.days) ||
+      sample.days < 1 || sample.days > Math.min(3, s.attempts - d.attempts + 1) ||
+      (sample.days > 1 && d.delayed === null) ||
+      !['mixed', 'listen', 'read'].includes(sample.mode) ||
+      (sample.helped !== null && (typeof sample.helped !== 'boolean' || sample.mode === 'mixed' || sample.days < 2)))) return false;
   }
   if (s.confusions === undefined) return true;
   if (!s.confusions || typeof s.confusions !== 'object' || Array.isArray(s.confusions)) return false;
@@ -91,9 +118,51 @@ function validStudy(s: WordStat, id: string, ids: Set<string>): boolean {
   return true;
 }
 
+function validHistory({ history, stats }: Progress): boolean {
+  if (history === undefined) return true;
+  if (!Array.isArray(history) || history.length > 2 * PERIOD) return false;
+  // A first-ever answer cannot be a recall. Stored daily totals must fit the lifetime record.
+  let words = 0, remaining = 0, hits = 0, misses = 0;
+  for (const s of Object.values(stats)) {
+    if (s.attempts > 1) {
+      words++;
+      remaining += s.attempts - 1;
+      hits += s.firstCorrect;
+      misses += s.attempts - s.firstCorrect;
+    }
+  }
+  let previous = -2;
+  for (const row of history) {
+    if (!Array.isArray(row) || row.length !== 5 || !row.every(Number.isSafeInteger)) return false;
+    const [day, listen, heard, read, recognized] = row;
+    const count = listen + read, correct = heard + recognized;
+    if (day <= previous || day > 100_000_000 || day - history[0][0] >= 2 * PERIOD ||
+      heard < 0 || heard > listen || recognized < 0 || recognized > read || count < 1 || count > words) return false;
+    previous = day;
+    remaining -= count;
+    hits -= correct;
+    misses -= count - correct;
+  }
+  return remaining >= 0 && hits >= 0 && misses >= 0;
+}
+
 export function validProgress(value: unknown, ids: Set<string>): value is Progress {
   if (!validBase(value, ids, 2)) return false;
   const p = value as Progress;
+  const pending = p.pendingLesson;
+  if (pending !== undefined) {
+    const lesson = LEVELS[p.completed.length];
+    if (!pending || !lesson || pending.level !== lesson.id || !Array.isArray(pending.words) ||
+      !pending.words.length || pending.words.length >= lesson.wordIds.length ||
+      new Set(pending.words).size !== pending.words.length ||
+      !pending.words.every(id => lesson.wordIds.includes(id) && p.stats[id]?.attempts > 0)) return false;
+  }
+  if (!validHistory(p) || (p.suggestions !== undefined && typeof p.suggestions !== 'boolean')) return false;
+  if (p.leaves !== undefined && (!Array.isArray(p.leaves) || new Set(p.leaves).size !== p.leaves.length ||
+    !p.leaves.every(n => Number.isInteger(n) && n >= 1 && n <= 12))) return false;
+  const scores = p.phrases;
+  if (scores !== undefined && (!scores || !Number.isSafeInteger(scores.attempts) ||
+    !Number.isSafeInteger(scores.correct) || scores.correct < 0 || scores.correct > scores.attempts)) return false;
   if (!Array.isArray(p.recentAnswered) || p.recentAnswered.length > 2 ||
     new Set(p.recentAnswered).size !== p.recentAnswered.length ||
     !p.recentAnswered.every(id => typeof id === 'string' && p.seen.includes(id) && p.stats[id]?.attempts > 0)) return false;
@@ -121,8 +190,7 @@ export function loadProgress(storage: StoragePort, ids: Set<string>): { progress
     try { legacy = JSON.parse(legacyRaw); } catch { return loaded(freshProgress(), 'corrupt'); }
     if (!validBase(legacy, ids, 1)) return loaded(freshProgress(), 'corrupt');
     const progress: Progress = {
-      ...legacy,
-      version: 2,
+      version: 2, completed: legacy.completed, seen: legacy.seen, seconds: legacy.seconds, sfx: legacy.sfx,
       stats: Object.fromEntries(Object.entries(legacy.stats).map(([id, { attempts, firstCorrect, assisted, lastPracticed, needsReview }]) =>
         [id, { attempts, firstCorrect, assisted, lastPracticed, needsReview, reviewStreak: 0, starEarned: false }])),
       recentAnswered: [],
@@ -168,15 +236,59 @@ export function reviewDue(stat: WordStat | undefined, day: number): boolean {
   return !!stat?.attempts && (stat.needsReview || (stat.daily?.dueDay ?? localDay(stat.lastPracticed) + 1) <= day);
 }
 
-function recordDay(stat: WordStat, correct: boolean, day: number): void {
+/** Only previously answered words can contribute an independent recall. */
+export function markExposure(progress: Progress, ids: string[], now = Date.now()): boolean {
+  const day = localDay(now);
+  if (!Number.isFinite(day) || day < -1) return false;
+  let changed = false;
+  for (const id of ids) {
+    const stat = progress.stats[id];
+    if (!stat?.attempts || (stat.exposedDay ?? -2) >= day) continue;
+    stat.exposedDay = day;
+    changed = true;
+  }
+  return changed;
+}
+
+/** Persist this reservation before revealing the prompt. Only this live attempt
+ * may ignore its own exposure. Reopening an abandoned question is a replay. */
+export function beginChoice(progress: Progress, id: string, mode: PracticeMode, now = Date.now()): Choice {
+  const startDay = localDay(now);
+  const reserved = markExposure(progress, [id], now);
+  return { mode, startDay, helped: !reserved && progress.stats[id]?.exposedDay === startDay, reserved };
+}
+
+function recordDay(progress: Progress, stat: WordStat, correct: boolean, day: number, choice?: Choice): void {
   let daily = stat.daily;
   if (daily && day < daily.day) return; // A clock rollback cannot earn another recall.
   if (!daily || day > daily.day) {
     const practicedBefore = !!daily || (stat.attempts > 0 && localDay(stat.lastPracticed) < day);
     const delayed = practicedBefore ? correct : null;
     const due = day >= (daily?.dueDay ?? day);
+    // Old writers may replace daily, or update only lastPracticed. Restart the
+    // known count rather than inferring unobserved dates or first choices.
+    const known = daily?.sample && daily.day === localDay(stat.lastPracticed) ? daily.sample.days : 0;
+    const days = Math.min(3, known + 1);
+    const helped = days < 2 || choice?.startDay !== day || choice.mode === 'mixed' ||
+      (stat.exposedDay ?? -2) > day ? null : choice.helped || (!choice.reserved && stat.exposedDay === day);
+    // Count only new, unaided first submissions. Never reconstruct older days from totals.
+    const history = progress.history;
+    while (history?.length && day - history[0][0] >= 2 * PERIOD) history.shift();
+    if (helped === false) {
+      let row = history?.at(-1);
+      if (!row || row[0] < day) {
+        row = [day, 0, 0, 0, 0];
+        (progress.history ??= []).push(row);
+      }
+      if (row[0] === day) {
+        const index = choice?.mode === 'listen' ? 1 : 3;
+        row[index]++;
+        if (correct) row[index + 1]++;
+      }
+    }
     daily = {
       day, attempts: 0, correct: 0, delayed,
+      sample: { days, mode: choice?.mode ?? 'mixed', helped },
       recalls: Math.min(2, (daily?.recalls ?? 0) + Number(delayed)),
       step: daily?.step ?? 0, dueDay: daily?.dueDay ?? day + 1,
     };
@@ -222,14 +334,51 @@ export function studySummary(progress: Progress, now = Date.now()) {
   return { todayAttempts, todayCorrect, todayWords, delayedAttempts, delayedCorrect, confusions, due };
 }
 
-export function recordFirstChoice(progress: Progress, id: string, correct: boolean, now = Date.now(), selectedId?: string): void {
+export function firstChoiceSummary(progress: Progress, now = Date.now()) {
+  const empty = () => ({ attempts: 0, correct: 0 });
+  const counts = { listen: empty(), read: empty(), helped: empty() };
+  const day = localDay(now);
+  for (const { daily } of Object.values(progress.stats)) {
+    const s = daily?.sample;
+    if (daily?.day !== day || !s || s.helped === null || s.mode === 'mixed') continue;
+    const group = counts[s.helped ? 'helped' : s.mode];
+    group.attempts++;
+    if (daily.delayed) group.correct++;
+  }
+  return counts;
+}
+
+/** Two adjacent calendar periods. Missing days never count as failed answers. */
+export function trendSummary(progress: Progress, now = Date.now()) {
+  const today = localDay(now);
+  const compare = (index: number) => {
+    const pair = [PERIOD, 0].map(start => {
+      let days = 0, attempts = 0, correct = 0;
+      for (const row of progress.history ?? []) {
+        const age = today - row[0];
+        if (age >= start && age < start + PERIOD && row[index]) {
+          days++;
+          attempts += row[index];
+          correct += row[index + 1];
+        }
+      }
+      return { days, attempts, correct };
+    });
+    if (pair.every(period => period.days >= 3 && period.attempts >= 6)) return pair;
+  };
+  const listen = compare(1), read = compare(3);
+  const slow = !!progress.suggestions && [listen, read].some(pair => pair && pair[1].correct / pair[1].attempts < 0.6);
+  return { listen, read, slow };
+}
+
+export function recordFirstChoice(progress: Progress, id: string, correct: boolean, now = Date.now(), selectedId?: string, choice?: Choice): void {
   const stat = progress.stats[id] ?? {
     attempts: 0, firstCorrect: 0, assisted: 0, lastPracticed: 0,
     needsReview: false, reviewStreak: 0, starEarned: false,
   };
   if (stat.attempts === Number.MAX_SAFE_INTEGER) return;
   if (!nonNegative(now) || !Number.isFinite(new Date(now).getTime())) now = Date.now();
-  recordDay(stat, correct, localDay(now));
+  recordDay(progress, stat, correct, localDay(now), choice);
   stat.attempts++;
   if (correct) {
     stat.firstCorrect++;
@@ -260,5 +409,18 @@ export function recordAssistedCompletion(_progress: Progress, _id: string): void
 
 export function completeLevel(progress: Progress, id: number): void {
   if (Number.isInteger(id) && id >= 1 && id <= 24 &&
-    (id === 1 || progress.completed.includes(id - 1)) && !progress.completed.includes(id)) progress.completed.push(id);
+    (id === 1 || progress.completed.includes(id - 1)) && !progress.completed.includes(id)) {
+    progress.completed.push(id);
+    if (progress.pendingLesson?.level === id) delete progress.pendingLesson;
+  }
+}
+
+/** Called after a submitted answer in the current campaign lesson or its makeup. */
+export function recordLessonWord(progress: Progress, level: number, id: string): void {
+  const lesson = LEVELS[progress.completed.length];
+  if (!lesson || lesson.id !== level || !lesson.wordIds.includes(id) || !progress.stats[id]?.attempts) return;
+  const pending = progress.pendingLesson ??= { level, words: [] };
+  if (pending.words.includes(id)) return;
+  pending.words.push(id);
+  if (pending.words.length === lesson.wordIds.length) completeLevel(progress, level);
 }

@@ -57,7 +57,7 @@ test('projectiles hit the nearest live target and compact without changing remai
     { id: 'near', row: 0, x: 0.5, hp: 1, biteElapsed: 0, targetId: null },
   ];
   battle.state.projectiles = [
-    { id: 'hit', row: 0, x: 0.3 },
+    { id: 'hit', row: 0, x: 0.3, boosted: true },
     { id: 'other-row-1', row: 1, x: 0.3 },
     { id: 'other-row-2', row: 2, x: 0.3 },
   ];
@@ -104,7 +104,7 @@ test('40 seeded mixed-play sequences preserve resource, identity, pause and term
       assert.equal(state.ammo + state.ammoSpent, accepted);
       assert.ok(Number.isFinite(state.elapsed) && state.elapsed >= 0);
       assert.ok(Number.isInteger(state.sun) && state.sun >= 0);
-      assert.ok(Number.isInteger(state.ammo) && state.ammo >= 0 && state.ammo <= 12);
+      assert.ok(Number.isInteger(state.ammo) && state.ammo >= 0 && state.ammo <= accepted);
       assert.ok(state.spawned >= 0 && state.spawned <= state.totalZombies);
       assert.equal(new Set(state.plants.map(plant => `${plant.row},${plant.col}`)).size, state.plants.length);
       const ids = [...state.plants, ...state.zombies, ...state.projectiles, ...state.suns].map(entity => entity.id);

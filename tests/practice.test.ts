@@ -49,33 +49,29 @@ test('only the completed lesson image and sound mark a word seen, including afte
 test('live guidance starts with the actual lawn and preserves the single reward after replay', async () => {
   const h = createHarness(undefined, freshProgress());
   await h.prepareBattle();
-  h.document.click('begin'); h.frames(70);
+  h.document.click('begin');
   const state = h.api.state().battle!.state;
-  assert.match(h.document.ids.get('battle-tip')!.textContent, /100/);
-  h.document.click('gather-all');
-  h.document.click('select-plant', 'shooter'); h.document.click('select-plant', 'shooter');
-  assert.match(h.document.ids.get('battle-tip')!.textContent, /空格/);
-  h.document.click('plant', '0,1'); h.frames(1);
-  assert.equal(state.plants.length, 1);
+  assert.match(h.document.ids.get('battle-tip')!.textContent, /插旗/);
+  h.document.click('lane', '1');
+  assert.match(h.document.ids.get('battle-tip')!.textContent, /第 2 路/);
   assert.equal(h.api.state().progress.tutorialDone, true);
-  const hint = h.document.querySelector('.toast')!;
-  assert.equal(hint.parent, h.document.querySelector('.play-header'), 'Use the header gap, not a floating box over battle progress');
+  h.waitForQuestion();
+  assert.ok(state.plants.some(plant => plant.kind === 'shooter'));
   const t = state.elapsed;
   h.frames(14); assert.equal(state.elapsed, t);
-  h.api.audio.finish(); await flush(); h.frames(10);
-  assert.ok(Math.abs(state.elapsed - t - .5) < 1e-6);
+  h.api.audio.finish(); await flush(); h.frames(100);
+  assert.equal(state.elapsed, t);
   const word = h.api.state().question!.word.id;
   h.document.click('question-audio'); h.frames(10);
-  assert.ok(Math.abs(state.elapsed - t - .5) < 1e-6);
-  assert.equal(hint.removed, true);
+  assert.equal(state.elapsed, t);
   h.api.audio.finish(); await flush();
-  h.document.click('question-audio'); h.frames(10);
-  assert.ok(Math.abs(state.elapsed - t - 1) < 1e-6, 'another replay cannot renew the freeze');
+  h.document.click('question-audio'); h.frames(100);
+  assert.equal(state.elapsed, t, 'Even a second replay keeps combat frozen');
   h.api.audio.finish(); await flush();
   h.document.click('answer', word); h.frames(10);
   assert.equal(state.shots, 1); assert.equal(state.ammo, 1);
-  assert.match(h.document.ids.get('question-panel')!.innerHTML, /齐射能量 \+1/);
-  assert.ok(Math.abs(state.elapsed - t - 2) < 1e-6);
+  assert.match(h.document.ids.get('question-panel')!.innerHTML, /强化连射 \+1/);
+  assert.ok(Math.abs(state.elapsed - t - 1) < 1e-6);
 });
 
 for (const count of [3, 120]) {
@@ -180,13 +176,14 @@ test('practice resumes the same word after background, then retries accepted fee
   assert.equal(h.raf.size, 0);
 });
 
-test('zero submissions allow a clear but offer the actual missed lesson without any extra unlock', async () => {
+test('zero submissions cannot unlock a lesson until all five missing words are answered', async () => {
   const initial = seen(30); initial.completed = [1, 2, 3, 4, 5];
   const h = createHarness(undefined, initial);
   await h.prepareBattle(6); h.api.begin();
   h.api.state().battle!.state.phase = 'won'; h.frames(1);
   assert.equal(h.api.state().view, 'result');
-  assert.match(h.document.app.innerHTML, /还有 5 个词没练到/);
+  assert.match(h.document.app.innerHTML, /还差 5 个词/);
+  assert.equal(h.api.state().progress.completed.includes(6), false);
   h.document.click('practice-level');
   assert.equal(h.api.state().battle, null);
   const targets = [];
@@ -195,8 +192,9 @@ test('zero submissions allow a clear but offer the actual missed lesson without 
     targets.push(q.word.id);
     h.api.audio.finish(); await flush();
     h.document.click('answer', q.word.id); h.api.audio.finish(); await flush();
-    h.document.click('practice-next');
+    if (i < 4) h.document.click('practice-next');
   }
+  assert.equal(h.api.state().view, 'result');
   assert.deepEqual(targets.sort(), [...LEVELS[5].wordIds].sort());
   assert.deepEqual(h.api.state().progress.completed, [1, 2, 3, 4, 5, 6]);
 });
@@ -227,11 +225,11 @@ test('the incomplete lesson starts with a missed word, while the last two target
     const id = h.api.state().question!.word.id;
     answered.add(id);
     h.document.click('answer', id); h.api.audio.finish(); await flush();
-    if (i < 3) { h.frames(82); h.api.audio.finish(); await flush(); }
+    if (i < 3) { h.waitForQuestion(); h.api.audio.finish(); await flush(); }
   }
   assert.equal(answered.size, 4);
   h.api.state().battle!.state.phase = 'won'; h.frames(20);
-  assert.match(h.document.app.innerHTML, /还有 1 个词没练到/);
+  assert.match(h.document.app.innerHTML, /还差 1 个词/);
   h.document.click('practice-level');
   assert.ok(!answered.has(h.api.state().question!.word.id));
 });

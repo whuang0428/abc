@@ -38,6 +38,23 @@ export function selectReviewWords(all: Word[], progress: Progress, limit = 5, no
   return reviewPool(eligibleReviewWords(all, progress), progress, Math.min(5, Math.floor(limit)), now);
 }
 
+/** Home practice only. Keep the error prefix, then rotate due words which
+ * have not yet had a second day of practice. Battle decks keep reviewPool. */
+export function selectDailyWords(all: Word[], progress: Progress, now = Date.now()): Word[] {
+  const eligible = eligibleReviewWords(all, progress);
+  const { stats } = progress, day = localDay(now);
+  const queue = selectReviewWords(all, progress, 5, now);
+  const reserved = Math.min(4, Math.max(1, eligible.filter(w => stats[w.id]?.needsReview).length));
+  const once = eligible.filter(w => stats[w.id]?.daily?.sample?.days === 1 && reviewDue(stats[w.id], day))
+    .sort((a, b) => stats[a.id].lastPracticed - stats[b.id].lastPracticed);
+  return [...new Set([...queue.slice(0, reserved), ...once, ...queue])].slice(0, 5);
+}
+
+export function selectErrorWords(all: Word[], progress: Progress): Word[] {
+  return eligibleReviewWords(all, progress).filter(w => progress.stats[w.id]?.needsReview)
+    .sort((a, b) => progress.stats[a.id].lastPracticed - progress.stats[b.id].lastPracticed).slice(0, 3);
+}
+
 export function shuffle<T>(items: readonly T[], random: () => number = Math.random): T[] {
   const result = [...items];
   for (let i = result.length - 1; i > 0; i--) {
@@ -59,7 +76,7 @@ export class QuestionDeck {
   private lastAsked = new Map<string, number>();
   private random: () => number;
 
-  constructor(current: Word[], all: Word[], progress: Progress, random: () => number = Math.random) {
+  constructor(current: Word[], all: Word[], progress: Progress, random: () => number = Math.random, now = Date.now()) {
     const requested = [...new Map(current.map(word => [word.id, word])).values()];
     if (requested.length === 0 || requested.length > 5) throw new Error('每局需要 1 至 5 个学习词');
     this.progress = progress;
@@ -71,7 +88,7 @@ export class QuestionDeck {
     if (requested.some(w => !eligible.some(other => other.id === w.id))) throw new Error('请先学习同一主题的至少三个词');
     this.current = [...requested];
     const oldWords = reviewPool(eligible.filter(w => !currentIds.has(w.id)), progress,
-      3 + Math.max(0, 3 - this.current.length), Date.now());
+      3 + Math.max(0, 3 - this.current.length), now);
     // A small review selection still needs three distinct targets to space repeats.
     while (this.current.length < 3 && oldWords.length) this.current.push(oldWords.shift()!);
     if (this.current.length < 3) throw new Error('间隔复习需要至少三个已学单词');
@@ -92,6 +109,13 @@ export class QuestionDeck {
       .sort((a, b) => priority(a) - priority(b))[0];
   }
 
+  /** Campaign coverage is finite, even when the only missing word was just reviewed. */
+  nextMissing(): Question {
+    const word = this.coverage.shift();
+    if (!word) throw new Error('本关的学习词已全部出题');
+    return this.makeQuestion(word);
+  }
+
   next(): Question {
     let word: Word | undefined;
     if (this.coverage.length) {
@@ -109,6 +133,10 @@ export class QuestionDeck {
     }
     word ??= this.chooseCurrent();
     if (!word) throw new Error('没有满足间隔要求的学习词');
+    return this.makeQuestion(word);
+  }
+
+  private makeQuestion(word: Word): Question {
     this.count++;
     this.lastAsked.set(word.id, this.count);
     const distractors = shuffle(this.available.filter(w => w.theme === word.theme && w.id !== word.id), this.random).slice(0, 2);

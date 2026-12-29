@@ -22,7 +22,7 @@ export interface Zombie {
   lastBite?: { at: number; targetId: string };
 }
 
-export interface Projectile { id: string; row: number; x: number }
+export interface Projectile { id: string; row: number; x: number; boosted?: boolean; delay?: number }
 export interface Sun {
   id: string;
   /** Landing position in the same column/row coordinates as plants. */
@@ -40,6 +40,10 @@ export interface BattleOptions {
   spawnInterval: number;
   seed?: number;
   slow?: boolean;
+  firstRow?: number;
+  auto?: boolean;
+  wallUnlocked?: boolean;
+  lesson?: boolean;
 }
 
 export interface BattleState {
@@ -58,16 +62,21 @@ export interface BattleState {
   spawnSchedule: readonly Spawn[];
   /** True until this road's one rescue is consumed. */
   rescues: boolean[];
+  /** Travelling carts use the same coordinates as zombies. */
+  carts: (number | null)[];
+  flagRow: number | null;
   rescueActivations: number[];
+  /** Only the first shooter is assigned a road. Other plants remain free. */
+  openingRow?: number;
   nextWarning: { row: number; secondsUntil: number } | null;
   elapsed: number;
   /** Accepted answer rewards, independently of actual projectiles fired. */
   shots: number;
-  /** One energy per volley, regardless of the number of shooters. */
+  /** Only a boosted burst consumes a reward. */
   ammoSpent: number;
   /** Roads that fired during the most recent world advance, even if the shot already landed. */
   firedRows: number[];
-  shooterActions: { id: string; action: 'firing' | 'aiming' }[];
+  shooterActions: { id: string; action: 'firing' | 'aiming'; boosted?: boolean }[];
   slow: boolean;
 }
 
@@ -80,7 +89,9 @@ export const PLANT_RULES: Readonly<Record<PlantKind, { cost: number; hp: number;
 const COLS = 5;
 const ENTRY_X = 5.4;
 const BREACH_X = -0.5;
-const WALK_SPEED = (ENTRY_X - BREACH_X) / 90;
+const CART_SPEED = 3.5;
+const CART_EDGE = 0.15;
+const BASIC_DAMAGE = 0.25;
 const PROJECTILE_SPEED = 4.8;
 const PROJECTILE_EXIT_X = 5.8;
 const PLANT_EDGE = 0.45;
@@ -110,13 +121,19 @@ function spawnSchedule(options: BattleOptions, random: () => number): Spawn[] {
       const other = Math.floor(random() * (index + 1));
       [bag[index], bag[other]] = [bag[other], bag[index]];
     }
-    if (bag[0] === schedule.at(-1)?.row) {
+    if (!schedule.length && options.firstRow !== undefined) {
+      // Swap within the shuffled bag so all roads still get one turn.
+      const other = bag.indexOf(options.firstRow);
+      [bag[0], bag[other]] = [bag[other], bag[0]];
+    } else if (bag[0] === schedule.at(-1)?.row) {
       const other = 1 + Math.floor(random() * (bag.length - 1));
       [bag[0], bag[other]] = [bag[other], bag[0]];
     }
     for (const row of bag) {
       if (schedule.length === options.totalZombies) break;
-      schedule.push({ at: 30 + schedule.length * options.spawnInterval, row });
+      const at = options.lesson ? 11 + schedule.length * options.spawnInterval / 2
+        : 30 + schedule.length * options.spawnInterval;
+      schedule.push({ at, row });
     }
   }
   return schedule;
@@ -131,11 +148,16 @@ export class Battle {
   private nextRow = 0;
   private readonly randomSun: () => number;
   private readonly answeredQuestions = new Set<string>();
-  // A null replay budget means the first voluntary replay is still available.
-  private prompt: { first: boolean; thinking: number; replay: number | null } | null = null;
+  private readonly auto: boolean;
+  private readonly wallUnlocked: boolean;
+  private readonly lesson: boolean;
+  private prompt: 'listening' | 'thinking' | null = null;
+  private nextQuestionAt: number;
+  private finishing: 'launch' | 'wait' | null = null;
 
   constructor(options: BattleOptions) {
     if ((options.rows !== 3 && options.rows !== 5)
+      || (options.firstRow !== undefined && (!Number.isInteger(options.firstRow) || options.firstRow < 0 || options.firstRow >= options.rows))
       || !Number.isSafeInteger(options.totalZombies) || options.totalZombies < 1 || options.totalZombies > 10000
       || !Number.isFinite(options.spawnInterval) || options.spawnInterval <= 0
       || !Number.isFinite(30 + (options.totalZombies - 1) * options.spawnInterval)
@@ -143,6 +165,10 @@ export class Battle {
       throw new RangeError('Invalid road count, spawn schedule, or unsigned 32-bit seed.');
     }
     const seed = options.seed ?? Math.floor(Math.random() * 4294967296);
+    this.auto = !!options.auto;
+    this.wallUnlocked = !!options.wallUnlocked;
+    this.lesson = !!options.lesson;
+    this.nextQuestionAt = this.lesson ? 9 : 0;
     this.randomSun = seededRandom(seed ^ 0x9E3779B9);
     this.state = {
       phase: 'ready', rows: options.rows, cols: COLS,
@@ -151,39 +177,58 @@ export class Battle {
       spawned: 0, totalZombies: options.totalZombies,
       spawnSchedule: spawnSchedule(options, seededRandom(seed)),
       rescues: Array<boolean>(options.rows).fill(true),
+      carts: Array<number | null>(options.rows).fill(null), flagRow: options.firstRow ?? null,
       rescueActivations: Array<number>(options.rows).fill(0),
-      nextWarning: null, elapsed: 0, shots: 0, ammoSpent: 0, firedRows: [], shooterActions: [], slow: options.slow ?? false,
+      openingRow: options.firstRow, nextWarning: null, elapsed: 0, shots: 0, ammoSpent: 0, firedRows: [], shooterActions: [], slow: options.slow ?? false,
     };
   }
 
   get canAsk(): boolean {
-    return this.state.phase === 'playing' && this.hasPlantedShooter && this.state.ammo < 12;
+    return this.state.phase === 'playing' && this.hasPlantedShooter && !this.finishing;
   }
 
-  get focus(): 'listening' | 'thinking' | null {
-    if (!this.prompt) return null;
-    if (this.prompt.first || this.prompt.replay) return 'listening';
-    return this.prompt.thinking ? 'thinking' : null;
+  get questionDue(): boolean {
+    const { state } = this;
+    return this.canAsk && !this.prompt && state.elapsed + EPSILON >= this.nextQuestionAt
+      && !state.carts.some(x => x !== null) && !state.projectiles.some(p => p.boosted);
+  }
+
+  get focus() {
+    return this.prompt;
   }
 
   beginQuestion(): void {
-    if (this.canAsk && !this.prompt) this.prompt = { first: true, thinking: 3, replay: null };
+    if (!this.canAsk || this.prompt) return;
+    this.prompt = 'listening';
+    this.nextQuestionAt = this.state.elapsed + (this.lesson ? 15 : 8);
   }
 
   finishPrompt(): void {
-    if (!this.prompt || this.state.phase !== 'playing') return;
-    this.prompt.first = false;
-    if (this.prompt.replay !== null) this.prompt.replay = 0;
+    if (this.prompt && this.state.phase === 'playing') this.prompt = 'thinking';
   }
 
   beginReplay(): void {
-    if (this.state.phase === 'playing' && this.prompt && !this.prompt.first && this.prompt.replay === null) {
-      this.prompt.replay = 2;
-    }
+    if (this.prompt && this.state.phase === 'playing') this.prompt = 'listening';
   }
 
   endQuestion(): void {
     this.prompt = null;
+  }
+
+  /** Finish the last answer and any rescue already on screen, without spawning another enemy. */
+  finishLesson(): void {
+    if (!this.lesson || this.finishing || this.state.phase !== 'playing') return;
+    this.endQuestion();
+    this.finishing = 'launch';
+    this.state.nextWarning = null;
+  }
+
+  selectRow(row: number): boolean {
+    const { state } = this;
+    if (state.phase !== 'playing' || this.finishing || this.prompt || !this.validCell(row, 0)
+      || (state.openingRow !== undefined && row !== state.openingRow)) return false;
+    state.flagRow = row;
+    return true;
   }
 
   start(): void {
@@ -197,19 +242,23 @@ export class Battle {
 
   plant(kind: PlantKind, row: number, col: number): boolean {
     const { state } = this;
-    if (state.phase !== 'playing' || !Object.hasOwn(PLANT_RULES, kind) || !this.validCell(row, col)) return false;
+    if (state.phase !== 'playing' || this.prompt || this.finishing || !Object.hasOwn(PLANT_RULES, kind) || !this.validCell(row, col)) return false;
+    if (kind === 'shooter' && state.openingRow !== undefined && row !== state.openingRow) return false;
     const rule = PLANT_RULES[kind];
     if (state.sun < rule.cost || state.cardCooldowns[kind] > EPSILON
       || state.plants.some(plant => plant.row === row && plant.col === col)) return false;
     state.sun -= rule.cost;
     state.cardCooldowns[kind] = rule.cooldown;
     state.plants.push({ id: this.nextId('plant'), row, col, kind, hp: rule.hp, productionElapsed: 0, attackCooldown: 0 });
-    if (kind === 'shooter') this.hasPlantedShooter = true;
+    if (kind === 'shooter') {
+      this.hasPlantedShooter = true;
+      state.openingRow = undefined;
+    }
     return true;
   }
 
   removePlant(row: number, col: number): boolean {
-    if (this.state.phase !== 'playing' || !this.validCell(row, col)) return false;
+    if (this.state.phase !== 'playing' || this.prompt || this.finishing || !this.validCell(row, col)) return false;
     const index = this.state.plants.findIndex(plant => plant.row === row && plant.col === col);
     if (index < 0) return false;
     this.state.plants.splice(index, 1);
@@ -217,7 +266,7 @@ export class Battle {
   }
 
   collectSun(id: string): boolean {
-    if (this.state.phase !== 'playing') return false;
+    if (this.state.phase !== 'playing' || this.prompt || this.finishing) return false;
     const index = this.state.suns.findIndex(sun => sun.id === id);
     if (index < 0) return false;
     this.state.sun += this.state.suns[index].value;
@@ -236,22 +285,8 @@ export class Battle {
 
   /** The caller supplies foreground active time; pausing freezes every timer. */
   update(dt: number): void {
-    if (this.state.phase !== 'playing' || !Number.isFinite(dt) || dt <= 0) return;
-    if (this.prompt?.first) return;
+    if (this.state.phase !== 'playing' || this.prompt || !Number.isFinite(dt) || dt <= 0) return;
     let remaining = dt;
-    // Consume real foreground time before stepping the common world clock.
-    // A long frame can cross both the replay and half-speed boundaries.
-    if (this.prompt) {
-      const { replay, thinking } = this.prompt;
-      if (replay) {
-        this.prompt.replay = replay > remaining + EPSILON ? replay - remaining : 0;
-        remaining = Math.max(0, remaining - replay);
-      }
-      const slow = Math.min(thinking, remaining);
-      this.prompt.thinking = thinking > slow + EPSILON ? thinking - slow : 0;
-      remaining -= slow / 2;
-    }
-    if (remaining <= EPSILON) return;
     this.state.firedRows.length = 0;
     this.state.shooterActions.length = 0;
     while (remaining > EPSILON && this.state.phase === 'playing') {
@@ -264,6 +299,14 @@ export class Battle {
   private advance(dt: number): void {
     const { state } = this;
     state.elapsed += dt;
+    if (this.finishing) {
+      this.advanceCarts(dt);
+      this.advanceProjectiles(dt);
+      if (this.finishing === 'launch') this.fireReadyShooters();
+      this.finishing = 'wait';
+      if (!state.carts.some(x => x !== null) && !state.projectiles.some(p => p.boosted)) state.phase = 'won';
+      return;
+    }
     for (const kind of Object.keys(PLANT_RULES) as PlantKind[]) {
       const remaining = state.cardCooldowns[kind] - dt;
       state.cardCooldowns[kind] = remaining > EPSILON ? remaining : 0;
@@ -274,8 +317,10 @@ export class Battle {
     this.advanceProjectiles(dt);
     this.advanceZombies(dt);
     if (state.phase !== 'playing') return;
+    this.advanceCarts(dt);
+    if (this.auto) this.tendGarden();
     this.fireReadyShooters();
-    if (state.spawned === state.totalZombies && state.zombies.length === 0) {
+    if (state.spawned === state.totalZombies && state.zombies.length === 0 && !state.carts.some(x => x !== null)) {
       state.phase = 'won';
       state.projectiles = [];
       state.nextWarning = null;
@@ -288,7 +333,7 @@ export class Battle {
     state.suns = state.suns.filter(sun => sun.age + EPSILON < SUN_LIFETIME);
     while (state.elapsed + EPSILON >= this.nextSkySunAt) {
       this.makeSun(this.randomSun() * (COLS - 1), Math.floor(this.randomSun() * state.rows), 'sky');
-      this.nextSkySunAt += this.nextSkySunAt < 7 ? 2 : 8;
+      this.nextSkySunAt += this.nextSkySunAt < 7 ? 2 : this.lesson ? 2.7 : 8;
     }
     for (const plant of state.plants) {
       if (plant.kind !== 'sunflower') continue;
@@ -301,13 +346,47 @@ export class Battle {
   }
 
   private makeSun(x: number, row: number, source: Sun['source']): void {
+    if (this.auto) {
+      this.state.sun += 25;
+      return;
+    }
     this.state.suns.push({ id: this.nextId('sun'), x, row, age: 0, value: 25, fallDuration: source === 'sky' ? 3 : 0, source });
+  }
+
+  /** Emergency coverage precedes reinforcement. Only the visible board and warning inform placement. */
+  private tendGarden(): void {
+    const s = this.state;
+    if (s.sun < PLANT_RULES.sunflower.cost) return;
+    const rows = Array.from({ length: s.rows }, (_, i) => i);
+    const threats = this.threats();
+    const urgent = [...new Set(threats.map(z => z.row))];
+    if (s.nextWarning && !urgent.includes(s.nextWarning.row)) urgent.push(s.nextWarning.row);
+    const focus = s.openingRow ?? s.flagRow;
+    const priority = [...new Set([...(focus === null ? [] : [focus]), ...urgent, ...rows])];
+    const free = (row: number, col: number) => !s.plants.some(p => p.row === row && p.col === col)
+      && !threats.some(z => z.row === row && z.x < col + PLANT_EDGE);
+    const shooters = (row: number) => s.plants.filter(p => p.row === row && p.kind === 'shooter').length;
+    const need = s.openingRow ?? urgent.find(row => !shooters(row) && (free(row, 1) || free(row, 0)));
+    if (need !== undefined || !this.hasPlantedShooter) {
+      const row = need ?? priority[0];
+      this.plant('shooter', row, free(row, 1) ? 1 : 0);
+      return;
+    }
+    const order = priority.sort((a, b) => Number(b === focus) - Number(a === focus) || shooters(a) - shooters(b));
+    for (const row of order) {
+      if (s.sun >= PLANT_RULES.shooter.cost) {
+        const col = [1, 2, 4].find(c => free(row, c));
+        if (col !== undefined && this.plant('shooter', row, col)) return;
+      }
+      if (free(row, 0) && this.plant('sunflower', row, 0)) return;
+      if (this.wallUnlocked && free(row, 3) && this.plant('wall', row, 3)) return;
+    }
   }
 
   private threats(): Zombie[] {
     const { zombies, rescues, rows } = this.state;
     const turn = (row: number) => (row + rows - this.nextRow) % rows;
-    return [...zombies].sort((a, b) => a.x - b.x
+    return zombies.filter(z => this.state.carts[z.row] === null).sort((a, b) => a.x - b.x
       || Number(rescues[a.row]) - Number(rescues[b.row])
       || turn(a.row) - turn(b.row));
   }
@@ -315,7 +394,7 @@ export class Battle {
   private hitsNeeded(target: Zombie): number {
     let hits = target.hp;
     for (const pea of this.state.projectiles) {
-      if (pea.row === target.row && this.nearestTarget(pea.row, pea.x) === target) hits--;
+      if (pea.row === target.row && this.nearestTarget(pea.row, pea.x) === target) hits -= pea.boosted ? 1 : BASIC_DAMAGE;
     }
     return hits;
   }
@@ -331,28 +410,36 @@ export class Battle {
 
   private fireReadyShooters(): void {
     const { state } = this;
-    if (!state.ammo || !state.zombies.length) return;
+    if (!state.zombies.length) return;
     // Each muzzle can only reach its first enemy. Start with the shortest flight
     // when fewer hits are needed than there are ready shooters.
-    const shooters = state.plants.filter(p => p.kind === 'shooter' && p.attackCooldown <= EPSILON)
+    const shooters = state.plants.filter(p => p.kind === 'shooter')
       .sort((a, b) => b.col - a.col);
     for (const target of this.threats()) {
-      let hits = this.hitsNeeded(target);
+      const boosted = state.ammo > 0;
+      if (this.finishing && !boosted) return;
+      const hits = this.hitsNeeded(target);
       if (hits <= 0) continue;
-      const volley = shooters.filter(p => p.row === target.row && this.nearestTarget(p.row, p.col + MUZZLE) === target);
+      const volley = shooters.filter(p => p.row === target.row && (boosted || p.attackCooldown <= EPSILON)
+        && this.nearestTarget(p.row, p.col + MUZZLE) === target);
       if (!volley.length) continue;
-      for (const plant of volley) {
-        state.shooterActions.push({ id: plant.id, action: hits > 0 ? 'firing' : 'aiming' });
-        if (hits <= 0) continue;
-        hits--;
-        state.projectiles.push({ id: this.nextId('pea'), row: plant.row, x: plant.col + MUZZLE });
-        plant.attackCooldown = ATTACK_INTERVAL;
+      // A reward can fire immediately, even after a basic shot. Share a three-pea
+      // burst between available muzzles and stagger repeated shots from one muzzle.
+      const count = boosted ? Math.min(3, Math.ceil(hits)) : Math.min(volley.length, Math.ceil(hits / BASIC_DAMAGE));
+      for (let i = 0; i < count; i++) {
+        const p = volley[i % volley.length];
+        state.projectiles.push({ id: this.nextId('pea'), row: p.row, x: p.col + MUZZLE,
+          boosted, delay: Math.floor(i / volley.length) * .13 });
+        p.attackCooldown = ATTACK_INTERVAL;
       }
-      state.ammo--;
-      state.ammoSpent++;
+      volley.forEach((p, i) => state.shooterActions.push({ id: p.id, action: i < count ? 'firing' : 'aiming', boosted }));
       state.firedRows.push(target.row);
-      this.nextRow = (target.row + 1) % state.rows;
-      if (!state.ammo) break;
+      if (boosted) {
+        state.ammo--;
+        state.ammoSpent++;
+        this.nextRow = (target.row + 1) % state.rows;
+        if (this.finishing) return;
+      }
     }
   }
 
@@ -370,11 +457,17 @@ export class Battle {
     let remaining = 0;
     let killed = false;
     for (const pea of state.projectiles) {
-      const endX = pea.x + PROJECTILE_SPEED * dt;
+      const moving = dt - (pea.delay ?? 0);
+      if (pea.delay) pea.delay = Math.max(0, -moving);
+      if (moving <= 0) {
+        state.projectiles[remaining++] = pea;
+        continue;
+      }
+      const endX = pea.x + PROJECTILE_SPEED * moving;
       const target = this.nearestTarget(pea.row, pea.x);
       if (target && target.x <= endX + HIT_RADIUS) {
-        target.hp--;
-        killed ||= target.hp === 0;
+        target.hp -= pea.boosted ? 1 : BASIC_DAMAGE;
+        killed ||= target.hp <= 0;
       } else if (endX < PROJECTILE_EXIT_X) {
         pea.x = endX;
         state.projectiles[remaining++] = pea;
@@ -386,9 +479,11 @@ export class Battle {
 
   private advanceZombies(dt: number): void {
     const { state } = this;
-    const distance = WALK_SPEED * (state.slow ? 0.75 : 1) * dt;
+    // Short lessons finish at the fifth word. Three roads need less time for
+    // reinforcement than five, so a breach can reach the cart slightly sooner.
+    const crossingSeconds = this.lesson ? (state.rows === 3 ? 16 : 19) : 90;
+    const distance = (ENTRY_X - BREACH_X) / crossingSeconds * (state.slow ? 0.75 : 1) * dt;
     let destroyed = false;
-    let rescued = false;
     for (const zombie of state.zombies) {
       if (zombie.hp <= 0) continue;
       const nextX = zombie.x - distance;
@@ -419,16 +514,26 @@ export class Battle {
         if (state.rescues[zombie.row]) {
           state.rescues[zombie.row] = false;
           state.rescueActivations[zombie.row]++;
-          for (const other of state.zombies) if (other.row === zombie.row) other.hp = 0;
-          rescued = true;
-        } else {
+          state.carts[zombie.row] = BREACH_X;
+        } else if (state.carts[zombie.row] === null) {
           state.phase = 'lost';
           break;
         }
       }
     }
     if (destroyed) state.plants = state.plants.filter(plant => plant.hp > 0);
-    if (rescued) state.zombies = state.zombies.filter(zombie => zombie.hp > 0);
+  }
+
+  private advanceCarts(dt: number): void {
+    const { state } = this;
+    for (let row = 0; row < state.rows; row++) {
+      const start = state.carts[row];
+      if (start === null) continue;
+      const end = start + CART_SPEED * dt;
+      // Test the swept path. Arrivals behind a departing cart survive.
+      state.zombies = state.zombies.filter(z => z.row !== row || z.x < start - CART_EDGE || z.x > end + CART_EDGE);
+      state.carts[row] = end >= PROJECTILE_EXIT_X ? null : end;
+    }
   }
 
   private spawnDueZombies(): void {

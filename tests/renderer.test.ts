@@ -17,16 +17,13 @@ test('unchanged battle state performs no DOM writes or queries after initializat
   assert.equal(document.counts.queries, 0);
 });
 
-test('moving zombies update positions without rewriting static HUD, plants or health bars', async () => {
-  const { api, document, startBattle } = createHarness();
-  await startBattle();
+test('walking updates positions without rewriting static HUD, plants or health bars', async () => {
+  const { api, document, prepareBattle } = createHarness();
+  await prepareBattle(); api.begin();
   const battle = api.state().battle!;
-  battle.endQuestion(); // Measure a steady frame after the thinking slowdown.
-  battle.update(24);
-  for (const sun of [...battle.state.suns]) battle.collectSun(sun.id);
+  battle.state.zombies.push({ id: 'walker', row: 2, x: 5, hp: 3, biteElapsed: 0, targetId: null });
   api.drawBattle(); document.resetCounts();
   battle.update(1 / 60); api.drawBattle();
-  assert.equal(battle.state.zombies.length, 1);
   assert.equal(document.counts.writes, 1);
   assert.deepEqual(document.counts.byWrite, { 'style.left': 1 });
   assert.equal(document.counts.queries, 0);
@@ -35,10 +32,11 @@ test('moving zombies update positions without rewriting static HUD, plants or he
 test('a full stride uses all eight walking poses and never a bite pose', async () => {
   const h = createHarness(); await h.prepareBattle(); h.api.begin();
   const battle = h.api.state().battle!;
-  battle.update(30); h.api.drawBattle();
+  battle.state.zombies.push({ id: 'walker', row: 1, x: 5, hp: 3, biteElapsed: 0, targetId: null });
+  h.api.drawBattle();
   const walker = h.document.querySelector('.zombie')!;
   const frames = new Set<number>();
-  for (let i = 0; i < 80; i++) {
+  for (let i = 0; i < 40; i++) {
     battle.update(.05); h.api.drawBattle(); frames.add(pose(walker));
   }
   assert.deepEqual(frames, new Set([0, 1, 2, 3, 4, 5, 6, 7]));
@@ -74,139 +72,150 @@ test('jaws close on damage, including the last bite but not a shoveled target', 
   assert.ok(pose(biter) < 8);
 });
 
-test('plant occupancy and departing sprites track real planting and shoveling', async () => {
-  const { api, document, frames, startBattle } = createHarness();
-  await startBattle();
-  const battle = api.state().battle!;
-  const slot = document.elements.find(e => e.dataset.action === 'plant' && e.dataset.id === '0,0')!;
-  const layer = document.ids.get('battle-entities')!;
-  assert.equal(slot.classList.contains('occupied'), true);
-  assert.equal(layer.children.length, 1);
-  const cooldown = battle.state.cardCooldowns.shooter;
-  document.click('shovel'); document.click('plant', '0,0');
-  assert.equal(battle.state.plants.length, 0);
-  assert.equal(battle.state.sun, 0);
-  assert.equal(battle.state.cardCooldowns.shooter, cooldown);
-  assert.equal(document.querySelector('.shovel-card')!.classList.contains('selected'), false);
-  assert.equal(slot.classList.contains('occupied'), false);
-  assert.equal(layer.children.filter(e => e.classList.contains('departed')).length, 1);
-  frames(4);
-  assert.equal(layer.children.some(e => e.classList.contains('departed')), false);
-  api.home();
+test('one flag persists while sunshine is collected automatically and lanes lock for a question', async () => {
+  const h = createHarness(); await h.prepareBattle();
+  const { api, document } = h;
+  const rows = document.querySelectorAll('.lane-choice');
+  assert.equal(rows.length, 3);
+  assert.ok(rows.every(row => row.disabled));
+  assert.equal(document.querySelectorAll('.gather-all,.plant-card,.plant-slot,.shovel-card').length, 0);
+  api.begin();
+  const marked = () => rows.filter(row => row.getAttribute('aria-pressed') === 'true').map(row => row.dataset.id);
+  assert.deepEqual(marked(), []);
+  document.click('lane', '2');
+  assert.deepEqual(marked(), ['2']);
+  h.frames(10);
+  assert.equal(document.ids.get('sun-count')!.textContent, '25');
+  assert.ok(document.ids.get('sun-count')!.classList.contains('lit'));
+  assert.equal(document.querySelectorAll('.collectible-sun').length, 0);
+  h.waitForQuestion();
+  assert.ok(rows.every(row => row.disabled));
+  assert.ok(document.ids.get('battle-board')!.classList.contains('studying'));
+  assert.ok(document.querySelector('.plant'));
+  api.audio.finish(); await flush();
+  document.click('lane', '0');
+  assert.deepEqual(marked(), ['2']);
+  const done = api.answer(api.state().question!.word.id);
+  api.audio.finish(); await done;
+  assert.ok(rows.every(row => !row.disabled));
+  assert.deepEqual(marked(), ['2']);
+  document.click('lane', '0');
+  assert.deepEqual(marked(), ['0']);
+  api.pause();
+  assert.ok(rows.every(row => row.disabled));
+  document.click('lane', '1');
+  assert.deepEqual(marked(), ['0']);
 });
 
-test('falling suns render as clickable entities and disappear exactly once when collected', async () => {
-  const h = createHarness(); await h.prepareBattle(); h.api.begin(); h.frames(10);
-  const state = h.api.state().battle!.state, sun = state.suns[0];
-  const layer = h.document.ids.get('sun-entities')!;
-  assert.equal(layer.children.length, 1);
-  assert.equal(layer.children[0].tagName, 'button');
-  assert.equal(layer.children[0].dataset.action, 'collect-sun');
-  assert.ok(layer.children[0].getAttribute('aria-label')?.includes('25'));
-  h.document.resetCounts(); h.frames(1);
-  assert.equal(h.document.counts.byWrite['style.top'], 1);
-  h.document.click('collect-sun', sun.id);
-  assert.equal(state.sun, 25); assert.equal(layer.children.length, 0);
-  assert.equal(h.api.state().battle!.collectSun(sun.id), false);
-  assert.equal(state.sun, 25);
-});
-
-test('five-road sprites and rescue markers use dynamic road coordinates', async () => {
+test('five-road sprites, flags and cart markers use dynamic road coordinates', async () => {
   const progress = freshProgress(); progress.tutorialDone = true; progress.completed = [1];
   const h = createHarness(undefined, progress); await h.prepareBattle(2); h.api.begin();
   const battle = h.api.state().battle!;
   battle.state.sun = 100;
-  assert.equal(battle.plant('shooter', 4, 0), true); h.api.drawBattle();
-  const layer = h.document.ids.get('battle-entities')!;
-  assert.equal(layer.children[0].style.top, '90%');
-  assert.equal(h.document.querySelectorAll('.plant-slot').length, 25);
+  assert.equal(battle.plant('shooter', 4, 0), true);
+  h.document.click('lane', '4');
+  assert.equal(h.document.ids.get('battle-entities')!.children[0].style.top, '90%');
+  const rows = h.document.querySelectorAll('.lane-choice');
+  assert.equal(rows.length, 5);
+  assert.equal(rows[4].getAttribute('aria-pressed'), 'true');
   const rescues = h.document.querySelectorAll('.rescue');
   assert.equal(rescues.length, 5);
   battle.state.rescues[4] = false; h.api.drawBattle();
   assert.equal(rescues[4].classList.contains('used'), true);
   assert.ok(rescues.slice(0, 4).every(marker => !marker.classList.contains('used')));
   assert.match(rescues[4].getAttribute('title')!, /救援已用完/);
-  assert.match(h.document.ids.get('battle-event')!.textContent, /第 5 路已用救援/);
 });
 
-test('one tap gathers just the currently available suns, never through pause or twice', async () => {
+test('cart travels through successive enemies in its own lane and freezes in place on pause', async () => {
   const h = createHarness(); await h.prepareBattle(); h.api.begin();
-  const { document, api } = h;
-  const battle = api.state().battle!;
-  const button = document.actions.get('gather-all')!;
-  assert.ok(button.disabled);
-  h.frames(30);
-  assert.equal(document.ids.get('gather-hint')!.textContent, '收取 ×2');
-  assert.match(button.getAttribute('aria-label')!, /阳光，可收取 2 颗/);
-  assert.ok(!button.disabled);
-  battle.setPaused(true); api.drawBattle();
-  assert.ok(button.disabled);
-  document.click('gather-all');
-  assert.equal(battle.state.sun, 0);
-  battle.setPaused(false); api.drawBattle();
-  document.click('gather-all'); document.click('gather-all');
-  assert.equal(battle.state.sun, 50);
-  assert.equal(battle.state.suns.length, 0);
-  assert.ok(button.disabled);
-  h.frames(20);
-  assert.equal(battle.state.sun, 50);
-  assert.equal(document.ids.get('gather-hint')!.textContent, '收取 ×1');
+  const battle = h.api.state().battle!, state = battle.state;
+  const cart = h.document.querySelectorAll('.rescue')[1];
+  const enemy = (id: string, row: number, x: number) => ({ id, row, x, hp: 3, targetId: null, biteElapsed: 0 });
+  state.zombies.push(enemy('breach', 1, -.5), enemy('next', 1, 2), enemy('far', 1, 5), enemy('safe', 2, 2));
+  state.spawned = 4;
+  h.api.drawBattle();
+  const [breach, next, far, safe] = h.document.querySelectorAll('.zombie');
+  const advance = (dt: number) => { battle.update(dt); h.api.drawBattle(); };
+  advance(.05);
+  assert.ok(cart.classList.contains('running'));
+  assert.equal(cart.classList.contains('used'), false);
+  assert.match(h.document.ids.get('battle-event')!.textContent, /第 2 路小车出发/);
+  assert.ok(breach.classList.contains('flattened'));
+  assert.ok(!next.classList.contains('flattened'));
+  const first = parseFloat(cart.style.left);
+  assert.ok(first > 0 && first < 10);
+  battle.setPaused(true); advance(3);
+  assert.ok(h.document.ids.get('battle-board')!.classList.contains('frozen'));
+  assert.equal(parseFloat(cart.style.left), first);
+  h.document.resetCounts(); h.api.drawBattle();
+  assert.equal(h.document.counts.writes, 0);
+  battle.setPaused(false); advance(.75);
+  assert.ok(parseFloat(cart.style.left) > first);
+  assert.ok(next.classList.contains('flattened'));
+  assert.ok(!far.classList.contains('flattened'));
+  advance(.8);
+  assert.ok(far.classList.contains('flattened'));
+  assert.ok(!safe.classList.contains('flattened'));
+  advance(.5);
+  assert.ok(!cart.classList.contains('running'));
+  assert.ok(cart.classList.contains('used'));
+  assert.equal(state.zombies[0].id, 'safe');
 });
 
-test('reselecting the shooter keeps it armed and highlights only currently legal cells', async () => {
-  const h = createHarness(); await h.prepareBattle(); h.api.begin();
-  const { document, api } = h;
-  const battle = api.state().battle!;
-  const card = document.querySelector('.plant-card')!;
-  const highlighted = () => document.querySelectorAll('.can-plant');
-  document.click('select-plant', 'shooter'); document.click('select-plant', 'shooter');
-  assert.equal(card.getAttribute('aria-pressed'), 'true');
-  assert.equal(highlighted().length, 0);
-  assert.match(document.ids.get('battle-tip')!.textContent, /100/);
-  battle.state.sun = 200; api.drawBattle();
-  assert.equal(highlighted().length, 15);
-  document.click('plant', '0,0');
-  assert.equal(battle.state.plants.length, 1);
-  assert.equal(battle.state.sun, 100);
-  assert.equal(highlighted().length, 0);
-  assert.ok(card.classList.contains('cooling'));
-  battle.update(7.5); api.drawBattle();
-  assert.equal(highlighted().length, 14);
-  assert.ok(highlighted().every(slot => slot.dataset.id !== '0,0'));
-  document.click('shovel');
-  assert.equal(highlighted().length, 0);
-  assert.deepEqual(document.querySelectorAll('.can-remove').map(slot => slot.dataset.id), ['0,0']);
-});
-
-test('instant hits and rescues identify both lanes without replacing the next arrival warning', async () => {
+test('a basic shot animates with no charge and the same frame is not drawn twice', async () => {
   const h = createHarness(); await h.prepareBattle(); h.api.begin();
   const battle = h.api.state().battle!, state = battle.state;
   state.sun = 100;
   assert.ok(battle.plant('shooter', 0, 0));
-  assert.ok(battle.grantAmmo('one'));
-  state.spawned = 2;
-  state.elapsed = state.spawnSchedule[2].at - 3;
-  state.zombies.push(
-    { id: 'near', row: 0, x: .45, hp: 3, biteElapsed: 0, targetId: null },
-    { id: 'breach', row: 1, x: -.5, hp: 3, biteElapsed: 0, targetId: null },
-  );
+  state.zombies.push({ id: 'enemy', row: 0, x: 4, hp: 3, biteElapsed: 0, targetId: null });
+  battle.update(.05); h.api.drawBattle();
+  const shooter = h.document.querySelector('.firing')!;
+  assert.equal(pose(shooter), 0);
+  assert.equal(state.ammoSpent, 0);
+  assert.ok(!h.document.querySelector('.pea')!.classList.contains('boosted'));
+  h.document.resetCounts(); h.api.drawBattle();
+  assert.equal(h.document.counts.writes, 0);
   battle.update(.1); h.api.drawBattle();
-  assert.equal(state.projectiles.length, 0);
-  assert.equal(state.ammoSpent, 1);
-  const event = h.document.ids.get('battle-event')!.textContent;
-  assert.match(event, /第 1 路齐射 1 颗/);
-  assert.match(event, /本局 1 次/);
-  assert.equal(h.document.querySelectorAll('.firing').length, 1);
-  assert.equal(pose(h.document.querySelector('.firing')!), 0);
-  assert.match(event, /第 2 路已用救援/);
-  assert.match(h.document.ids.get('enemy-warning')!.textContent, /3 秒后来客/);
-  assert.equal(h.document.ids.get('wave-label')!.textContent, `已清除 1 / ${state.totalZombies}`);
-  battle.update(.1); h.api.drawBattle();
-  assert.equal(h.document.ids.get('battle-event')!.textContent, event);
+  assert.equal(pose(shooter), 1);
+  battle.update(.25); h.api.drawBattle();
+  assert.equal(pose(shooter), 3);
+  assert.ok(!shooter.classList.contains('firing'));
 });
 
-test('the final arrival does not complete the meter while an enemy remains', async () => {
+test('a visible, staggered burst aids the most urgent road without moving the flag', async () => {
   const h = createHarness(); await h.prepareBattle(); h.api.begin();
+  const battle = h.api.state().battle!, state = battle.state;
+  h.document.click('lane', '0');
+  state.sun = 200;
+  assert.ok(battle.plant('shooter', 0, 0));
+  state.cardCooldowns.shooter = 0;
+  assert.ok(battle.plant('shooter', 2, 0));
+  assert.ok(battle.grantAmmo('first')); h.api.drawBattle();
+  assert.equal(h.document.ids.get('ammo-count')!.textContent, '1');
+  assert.match(h.document.ids.get('battle-event')!.textContent, /连射已准备/);
+  state.spawned = 2;
+  state.zombies.push(
+    { id: 'far', row: 0, x: 5, hp: 3, biteElapsed: 0, targetId: null },
+    { id: 'near', row: 2, x: 3, hp: 3, biteElapsed: 0, targetId: null },
+  );
+  battle.update(.05); h.api.drawBattle();
+  assert.equal(h.document.ids.get('ammo-count')!.textContent, '0');
+  assert.match(h.document.ids.get('battle-event')!.textContent, /第 3 路强化连射/);
+  const [flagged, , urgent] = h.document.querySelectorAll('.lane-choice');
+  assert.equal(flagged.getAttribute('aria-pressed'), 'true');
+  assert.ok(!flagged.classList.contains('lit'));
+  assert.ok(urgent.classList.contains('lit'));
+  assert.equal(h.document.querySelectorAll('.boosted').length, 1);
+  assert.equal(h.document.querySelectorAll('.firing').length, 2);
+  battle.update(.28); h.api.drawBattle();
+  assert.equal(h.document.querySelectorAll('.boosted').length, 3);
+});
+
+test('review counts the final clear but waits for the cart to exit before winning', async () => {
+  const h = createHarness();
+  await h.prepareBattle();
+  await h.api.openLevel(1, true);
+  h.api.begin();
   const battle = h.api.state().battle!, state = battle.state;
   state.spawned = state.totalZombies;
   state.zombies.push({ id: 'last', row: 0, x: -.5, hp: 1, biteElapsed: 0, targetId: null });
@@ -214,65 +223,10 @@ test('the final arrival does not complete the meter while an enemy remains', asy
   const fill = h.document.ids.get('wave-fill')!;
   assert.equal(fill.style.width, `${(state.totalZombies - 1) / state.totalZombies * 100}%`);
   battle.update(.05); h.api.drawBattle();
-  assert.equal(state.phase, 'won');
+  assert.equal(state.phase, 'playing');
   assert.equal(fill.style.width, '100%');
-});
-
-test('one update can report two firing lanes without rewriting the planting grid', async () => {
-  const h = createHarness(); await h.prepareBattle(); h.api.begin();
-  const battle = h.api.state().battle!, state = battle.state;
-  state.sun = 200;
-  assert.ok(battle.plant('shooter', 0, 0));
-  battle.update(7.5);
-  assert.ok(battle.plant('shooter', 2, 0));
-  for (const row of [0, 2]) {
-    assert.ok(battle.grantAmmo(`question-${row}`));
-    state.spawned++;
-    state.zombies.push({ id: `lane-${row}`, row, x: 3, hp: 3, biteElapsed: 0, targetId: null });
-  }
-  h.api.drawBattle(); h.document.resetCounts();
-  battle.update(.05); h.api.drawBattle();
-  assert.match(h.document.ids.get('battle-event')!.textContent, /第 1、3 路齐射 2 颗（本局 2 次）/);
-  assert.equal(h.document.counts.byWrite.setAttribute ?? 0, 0);
-});
-
-test('one energy animates just the eligible shooters, including support for a finishing shot', async () => {
-  const h = createHarness(); await h.prepareBattle(); h.api.begin();
-  const battle = h.api.state().battle!, state = battle.state;
-  state.sun = 450;
-  for (const col of [0, 1, 2, 4]) {
-    if (col) battle.update(7.5);
-    assert.ok(battle.plant('shooter', 0, col));
-  }
-  assert.ok(battle.plant('sunflower', 0, 3));
-  state.spawned = 1;
-  state.zombies.push({ id: 'close', row: 0, x: 2.7, hp: 2, biteElapsed: 0, targetId: null });
-  battle.grantAmmo('one');
-  battle.update(.05); h.api.drawBattle();
-  const plants = h.document.querySelectorAll('.plant');
-  assert.deepEqual(h.document.querySelectorAll('.firing'), [plants[1], plants[2]]);
-  assert.deepEqual(h.document.querySelectorAll('.aiming'), [plants[0]]);
-  assert.deepEqual(plants.slice(0, 3).map(pose), [3, 0, 0]);
-  assert.equal(h.document.querySelectorAll('.pea').length, 2);
-  assert.equal(h.document.ids.get('ammo-count')!.textContent, '0 / 12');
-  assert.match(h.document.ids.get('battle-event')!.textContent, /第 1 路齐射 2 颗（本局 1 次）/);
-  h.document.resetCounts(); h.api.drawBattle();
-  assert.equal(h.document.counts.writes, 0);
-  h.api.pause(); h.frames(4);
-  assert.equal(pose(plants[1]), 0);
-  await h.api.resume(); h.frames(1);
-  assert.equal(battle.focus, 'listening');
-  assert.equal(pose(plants[1]), 1);
-  h.frames(4);
-  assert.equal(pose(plants[1]), 1);
-  assert.ok(plants[1].classList.contains('firing'));
-  h.api.audio.finish(); await flush();
-  h.frames(2); // Two 100 ms frames at half speed.
-  assert.equal(pose(plants[1]), 2);
-  h.frames(3);
-  assert.equal(pose(plants[1]), 3);
-  assert.equal(h.document.querySelectorAll('.firing').length, 0);
-  assert.equal(h.document.querySelectorAll('.aiming').length, 0);
+  battle.update(2); h.api.drawBattle();
+  assert.equal(state.phase, 'won');
 });
 
 test('a new arrival on the dangerous road keeps both markers until its countdown ends', async () => {
@@ -284,7 +238,7 @@ test('a new arrival on the dangerous road keeps both markers until its countdown
   api.drawBattle();
   assert.equal(document.ids.get('danger')!.textContent, '第 2 路缺射手');
   assert.equal(document.ids.get('enemy-warning')!.textContent, '第 2 路 · 3 秒后来客');
-  assert.deepEqual(document.querySelectorAll('.warned').map(slot => slot.dataset.id), ['1,0', '1,1', '1,2', '1,3', '1,4']);
+  assert.deepEqual(document.querySelectorAll('.warned').map(button => button.dataset.id), ['1']);
   state.nextWarning = null;
   api.drawBattle();
   assert.equal(document.querySelectorAll('.warned').length, 0);
@@ -292,25 +246,21 @@ test('a new arrival on the dangerous road keeps both markers until its countdown
   assert.equal(document.ids.get('danger')!.textContent, '第 2 路缺射手');
 });
 
-test('danger tracks unguarded roads, ignores lethal incoming damage and coexists with arrival warnings', async () => {
+test('danger follows uncovered enemies and ignores lethal incoming damage', async () => {
   const h = createHarness(); await h.prepareBattle(); h.api.begin();
   const battle = h.api.state().battle!, state = battle.state;
   const label = h.document.ids.get('danger')!, lane = h.document.ids.get('danger-lane')!;
   state.sun = 200;
   battle.plant('shooter', 0, 0);
-  battle.update(7.5);
   state.spawned = 2;
-  state.elapsed = state.spawnSchedule[2].at - 3;
   state.zombies.push(
     { id: 'far', row: 0, x: 4, hp: 3, targetId: null, biteElapsed: 0 },
     { id: 'near', row: 2, x: 2, hp: 1, targetId: null, biteElapsed: 0 },
   );
-  battle.grantAmmo('guarded');
-  battle.update(.05); h.api.drawBattle();
-  assert.deepEqual(state.firedRows, [0]);
+  h.api.drawBattle();
   assert.equal(label.textContent, '第 3 路缺射手');
   assert.equal(lane.style.top, `${2 / 3 * 100}%`);
-  assert.match(h.document.ids.get('enemy-warning')!.textContent, /3 秒后来客/);
+  state.cardCooldowns.shooter = 0;
   battle.plant('shooter', 2, 0); h.api.drawBattle();
   assert.equal(label.textContent, '第 3 路危险');
   battle.grantAmmo('defend');

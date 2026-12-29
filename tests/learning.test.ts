@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  freshProgress, recordFirstChoice, recordAssistedCompletion, completeLevel,
+  freshProgress, recordFirstChoice, recordLessonWord, recordAssistedCompletion, completeLevel,
   loadProgress, saveProgress, validProgress, STORAGE_KEY, LEGACY_STORAGE_KEY,
   growthStage, studySummary, localDay,
 } from '../src/progress.ts';
@@ -133,6 +133,25 @@ test('one weak word review uses learned fillers so every repeat follows two diff
   assert.ok(p.stats.cat.needsReview);
 });
 
+test('campaign makeup asks only the missing targets, with three choices even for one recent word', () => {
+  const p = freshProgress();
+  p.seen = WORDS.slice(0, 5).map(w => w.id);
+  recordFirstChoice(p, 'cat', true);
+  const deck = new QuestionDeck([WORDS[0]], WORDS, p);
+  const q = deck.nextMissing();
+  assert.equal(q.word.id, 'cat');
+  assert.equal(new Set(q.options.map(w => w.id)).size, 3);
+  assert.ok(q.options.includes(q.word));
+  assert.ok(q.options.every(w => w.theme === q.word.theme && p.seen.includes(w.id)));
+  recordFirstChoice(p, q.word.id, true);
+  assert.equal(p.stats.cat.starEarned, false);
+  assert.throws(() => deck.nextMissing());
+
+  const pair = new QuestionDeck([WORDS[0], WORDS[1], WORDS[0]], WORDS, p);
+  assert.deepEqual([pair.nextMissing().word.id, pair.nextMissing().word.id].sort(), ['cat', 'dog']);
+  assert.throws(() => pair.nextMissing());
+});
+
 test('partial teaching excludes unanswerable old themes and invalid decks fail before play', () => {
   const p = freshProgress(); p.seen = ['cat', 'dog'];
   assert.equal(eligibleReviewWords(WORDS, p).length, 0);
@@ -206,6 +225,48 @@ test('V2 does not increase assisted statistics and level rewards are sequential 
   for (let id = 1; id <= 25; id++) { completeLevel(p, id); completeLevel(p, id); }
   assert.deepEqual(p.completed, LEVELS.map(l => l.id));
   assert.ok(validProgress(p, ids));
+});
+
+test('only distinct submitted campaign targets clear each lesson, even with every answer wrong', () => {
+  const storage = memoryStorage();
+  let p = freshProgress();
+  recordLessonWord(p, 1, 'cat');
+  recordFirstChoice(p, 'cow', true);
+  recordLessonWord(p, 1, 'cow');
+  recordLessonWord(p, 2, 'cow');
+  assert.equal(p.pendingLesson, undefined);
+  for (const lesson of LEVELS) {
+    for (const [index, id] of lesson.wordIds.entries()) {
+      recordFirstChoice(p, id, false);
+      recordLessonWord(p, lesson.id, id);
+      recordLessonWord(p, lesson.id, id);
+      assert.ok(saveProgress(storage, p));
+      const loaded = loadProgress(storage, ids);
+      assert.equal(loaded.status, 'ok');
+      p = loaded.progress;
+      assert.equal(p.completed.length, index === 4 ? lesson.id : lesson.id - 1);
+      assert.deepEqual(p.pendingLesson, index === 4 ? undefined : {
+        level: lesson.id, words: lesson.wordIds.slice(0, index + 1),
+      });
+      assert.equal(p.stats[id].needsReview, true);
+      assert.equal(p.stats[id].starEarned, false);
+    }
+  }
+  assert.deepEqual(p.completed, LEVELS.map(l => l.id));
+});
+
+test('invalid pending lessons cannot fabricate progress or overwrite the saved record', () => {
+  const p = freshProgress();
+  for (const id of [...LEVELS[0].wordIds, 'cow']) recordFirstChoice(p, id, true);
+  assert.ok(validProgress(p, ids));
+  for (const pendingLesson of [null, {}, { level: 2, words: ['cow'] },
+    ...[[], 'cat', ['cat', 'cat'], ['cow'], ['unknown'], LEVELS[0].wordIds].map(words => ({ level: 1, words }))]) {
+    const raw = JSON.stringify({ ...p, pendingLesson });
+    const storage = memoryStorage([[STORAGE_KEY, raw]]);
+    assert.equal(loadProgress(storage, ids).status, 'corrupt');
+    assert.equal(storage.writes(), 0);
+  }
+  assert.equal(validProgress({ ...freshProgress(), seen: ['cat'], pendingLesson: { level: 1, words: ['cat'] } }, ids), false);
 });
 
 test('valid legacy saves migrate once while retaining v1 bytes and all historical counters', () => {

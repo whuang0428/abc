@@ -5,10 +5,13 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "build": "tsc --noEmit && vite build && node scripts/check-build.mjs",
+    "build": "tsc --noEmit && vite build && node scripts/offline.mjs dist && node scripts/check-build.mjs",
     "benchmark": "node --experimental-strip-types scripts/benchmark.ts",
     "preview": "vite preview --host 127.0.0.1",
-    "test": "node --experimental-strip-types --test tests/*.test.ts"
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "verify:battle": "node --experimental-strip-types scripts/verify-battle.ts",
+    "verify:p1": "node --experimental-strip-types scripts/verify-p1.ts",
+    "verify:review": "node --experimental-strip-types scripts/simulate-review.ts"
   },
   "devDependencies": {
     "typescript": "7.0.2",

@@ -1,0 +1,218 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHarness, flush } from './helpers/game-harness.ts';
+import { beginChoice, freshProgress, recordFirstChoice, STORAGE_KEY } from '../src/progress.ts';
+import { exportBackup, profileStorage } from '../src/family.ts';
+import { WORDS } from '../src/content.ts';
+
+type Harness = ReturnType<typeof createHarness>;
+function experienced() {
+  const p = freshProgress();
+  p.completed = [1, 2, 3, 4];
+  p.seen = WORDS.slice(0, 20).map(w => w.id);
+  p.tutorialDone = true;
+  p.sfx = false;
+  return p;
+}
+function switchTo(h: Harness, slot: 1 | 2) {
+  h.document.click('family');
+  h.document.click('switch', String(slot));
+}
+function network(h: Harness, online: boolean) {
+  h.navigator.onLine = online;
+  h.dispatch(online ? 'online' : 'offline');
+}
+
+test('switching profiles resets the collection filter and restores each child’s progress and preferences', async () => {
+  const h = createHarness(undefined, experienced());
+  const first = h.saved.get(STORAGE_KEY);
+  h.document.click('collection');
+  h.document.click('filter', 'fruit');
+  h.document.click('home');
+  switchTo(h, 2);
+  assert.equal(h.sessionStorage.getItem('word-garden:slot'), '2');
+  assert.equal(h.api.audio.sfx, true);
+  assert.deepEqual(h.api.state().progress, freshProgress());
+  assert.match(h.document.app.innerHTML, /档案 2 · 换人/);
+  h.document.click('collection');
+  assert.equal(h.document.querySelectorAll('.dictionary-card').length, WORDS.length);
+  h.document.click('home');
+  await h.api.openLevel(1);
+  h.api.audio.finish(); await flush();
+  h.document.click('home');
+  assert.equal(h.saved.get(STORAGE_KEY), first);
+  switchTo(h, 1);
+  assert.equal(h.api.audio.sfx, false);
+  assert.deepEqual(h.api.state().progress, experienced());
+  switchTo(h, 2);
+  assert.deepEqual(h.api.state().progress.seen, ['cat']);
+  assert.equal(h.api.state().progress.tutorialDone, false);
+});
+
+test('profile two ignores a write to profile one, but a competing write to its own record stops play', async () => {
+  const h = createHarness();
+  const second = profileStorage(h.localStorage, 2).key;
+  h.saved.set(second, JSON.stringify(experienced()));
+  switchTo(h, 2);
+  await h.startBattle();
+  function externalChange(key: string) {
+    const oldValue = h.saved.get(key)!;
+    const newValue = JSON.stringify({ ...JSON.parse(oldValue), seconds: 5000 });
+    h.saved.set(key, newValue);
+    h.dispatch('storage', { storageArea: h.localStorage, key, oldValue, newValue });
+  }
+  externalChange(STORAGE_KEY);
+  assert.equal(h.api.state().battle!.state.phase, 'playing');
+  assert.equal(h.api.state().progress.sfx, false);
+  externalChange(second);
+  assert.equal(h.api.state().battle!.state.phase, 'paused');
+  assert.ok(h.document.actions.has('reload'));
+  const writes = h.storageWrites();
+  network(h, false); network(h, true);
+  await h.api.resume(); h.dispatch('pagehide');
+  assert.equal(h.storageWrites(), writes);
+  assert.equal(JSON.parse(h.saved.get(second)!).seconds, 5000);
+  assert.equal(h.raf.size, 0);
+});
+
+test('corrupted second profile stays untouched, and denied session storage does not move the active profile', () => {
+  const h = createHarness(undefined, experienced());
+  const second = profileStorage(h.localStorage, 2).key;
+  h.saved.set(second, '{broken');
+  switchTo(h, 2);
+  assert.match(h.document.app.innerHTML, /原存档无法读取/);
+  h.document.click('sound');
+  switchTo(h, 1);
+  assert.equal(h.saved.get(second), '{broken');
+  assert.deepEqual(h.api.state().progress, experienced());
+  h.sessionStorage.setItem = () => { throw Error('denied'); };
+  switchTo(h, 2);
+  assert.equal(h.api.state().view, 'family');
+  assert.match(h.document.querySelector('.toast')!.textContent, /无法切换/);
+  assert.deepEqual(h.api.state().progress, experienced());
+});
+
+test('a failed write prevents a silent switch away from unsaved progress', () => {
+  const h = createHarness();
+  const before = h.saved.get(STORAGE_KEY);
+  h.localStorage.setItem = () => { throw Error('quota'); };
+  h.document.click('sound');
+  switchTo(h, 2);
+  assert.equal(h.api.state().view, 'family');
+  assert.match(h.document.querySelector('.toast')!.textContent, /无法保存/);
+  assert.equal(h.api.state().progress.sfx, false);
+  assert.equal(h.saved.get(STORAGE_KEY), before);
+});
+
+test('a damaged selection or cancelled preview leaves the file intact, confirmation reloads the chosen profile', async () => {
+  const h = createHarness();
+  const before = h.saved.get(STORAGE_KEY);
+  const valid = exportBackup(experienced(), 2);
+  async function choose(text: string) {
+    const input = Object.assign(h.document.ids.get('backup')!, {
+      click() {}, files: [{ size: text.length, text: async () => text }], onchange: async () => {},
+    });
+    const box = Object.assign(h.document.ids.get('preview')!, { isConnected: true });
+    h.document.click('import');
+    await input.onchange();
+    return box;
+  }
+  h.document.click('family');
+  assert.match((await choose(valid.slice(0, -1))).textContent, /损坏/);
+  assert.equal(h.document.actions.has('restore'), false);
+  assert.match((await choose(valid)).innerHTML, /备份来自档案 2/);
+  h.document.click('cancel');
+  assert.equal(h.saved.get(STORAGE_KEY), before);
+  assert.equal(h.document.actions.has('restore'), false);
+  await choose(valid);
+  assert.equal(h.saved.get(STORAGE_KEY), before);
+  h.document.click('restore');
+  assert.equal(h.api.state().view, 'home');
+  assert.deepEqual(h.api.state().progress, experienced());
+  assert.equal(h.api.audio.sfx, false);
+  assert.equal(h.saved.size, 1);
+  h.document.click('sound');
+  assert.equal(JSON.parse(h.saved.get(STORAGE_KEY)!).sfx, true);
+});
+
+test('offline menus and battle decks stay inside animals, reconnect keeps both offline answers and online progress', async () => {
+  const h = createHarness(undefined, experienced());
+  network(h, false);
+  assert.equal(h.document.querySelectorAll('.chapter').length, 1);
+  await h.api.openLevel(3);
+  assert.equal(h.api.state().view, 'home');
+  h.document.click('collection');
+  const animals = WORDS.filter(w => w.theme === 'animals').map(w => w.id);
+  assert.deepEqual(h.document.querySelectorAll('.dictionary-card').map(c => c.dataset.id), animals);
+  h.document.click('parent');
+  assert.equal(h.document.actions.has('phrase'), false);
+  assert.deepEqual(h.document.querySelectorAll('.table-word').map(c => c.dataset.id), animals);
+  h.document.click('home');
+  await h.startBattle(2);
+  assert.ok(h.api.state().deck!.targetWords.every(w => w.theme === 'animals'));
+  assert.ok(h.api.audio.prepared.flat().every(id => animals.includes(id)));
+  const word = h.api.state().question!.word.id;
+  const pending = h.api.answer(word);
+  h.api.audio.finish(); await pending;
+  h.api.home();
+  const offline = h.saved.get(STORAGE_KEY)!;
+  assert.equal(JSON.parse(offline).stats[word].firstCorrect, 1);
+  network(h, true);
+  assert.equal(h.saved.get(STORAGE_KEY), offline);
+  assert.equal(h.document.querySelectorAll('.chapter').length, 12);
+  assert.deepEqual(h.api.state().progress.completed, [1, 2, 3, 4]);
+  h.document.click('collection');
+  assert.equal(h.document.querySelectorAll('.dictionary-card').length, WORDS.length);
+});
+
+test('losing connection during a fruit battle module load or before makeup never mixes two theme pools', async () => {
+  const h = createHarness(undefined, experienced());
+  let release!: () => void;
+  h.defenseLoader.gate = new Promise(resolve => { release = resolve; });
+  await h.prepareBattle(3);
+  network(h, false);
+  release(); await flush();
+  assert.equal(h.api.state().view, 'home');
+  assert.equal(h.api.state().battle, null);
+  network(h, true);
+  await h.prepareBattle(3);
+  h.api.begin();
+  h.api.state().battle!.state.phase = 'lost'; h.frames(1);
+  assert.equal(h.api.state().view, 'result');
+  network(h, false);
+  h.document.click('practice-level');
+  assert.equal(h.api.state().view, 'home');
+  assert.equal(h.api.state().deck, null);
+});
+
+test('trend bars need evidence per mode, a slow-speed suggestion stays optional and can be switched off', async () => {
+  const p = experienced();
+  const today = new Date();
+  for (const age of [21, 20, 19, 18, 5, 4, 3]) {
+    const time = new Date(today.getFullYear(), today.getMonth(), today.getDate() - age, 12).getTime();
+    for (const id of ['cat', 'dog']) {
+      recordFirstChoice(p, id, age > 14 || id === 'cat', time, undefined, beginChoice(p, id, 'listen', time));
+    }
+  }
+  const h = createHarness(undefined, p);
+  h.document.click('parent');
+  assert.equal(h.document.querySelectorAll('.bar').length, 2);
+  assert.match(h.document.app.innerHTML, /样本不足/);
+  assert.equal(h.document.actions.get('suggest')!.getAttribute('aria-pressed'), 'false');
+  h.document.click('suggest');
+  assert.equal(JSON.parse(h.saved.get(STORAGE_KEY)!).suggestions, true);
+  await h.prepareBattle();
+  assert.match(h.document.app.innerHTML, /试试「慢一点」/);
+  assert.equal(h.api.state().battle!.state.slow, false);
+  h.document.click('speed', '1');
+  assert.equal(h.api.state().battle!.state.slow, true);
+  h.document.click('speed', '0');
+  assert.equal(h.api.state().battle!.state.slow, false);
+  h.api.home();
+  h.document.click('parent');
+  h.document.click('suggest');
+  assert.equal(JSON.parse(h.saved.get(STORAGE_KEY)!).suggestions, false);
+  await h.prepareBattle();
+  assert.doesNotMatch(h.document.app.innerHTML, /试试「慢一点」/);
+  assert.equal(h.api.state().battle!.state.slow, false);
+});

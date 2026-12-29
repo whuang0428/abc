@@ -1,0 +1,52 @@
+.family-main { max-width: 780px; margin: 32px auto; }
+.family-main h1 { margin: 6px 0 18px; font-size: clamp(25px, 4vw, 36px); }
+.slots, .trend-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }
+.slots button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  font-size: 19px;
+  font-weight: 700;
+  gap: 10px;
+  background: #fffdf1;
+  border: 2px solid #9cb288;
+  border-radius: 14px;
+}
+.slots button[aria-pressed=true] { color: #fff6cf; background: #25533d; border-color: #e1b65d; }
+.slots button[aria-pressed=true]::after { content: '✓'; color: #ffe98e; }
+.slots button { position: relative; }
+@media (max-width: 620px) {
+  .slots button[aria-pressed=true]::after { position: absolute; right: 10px; top: 8px; }
+}
+.slots img { width: clamp(54px, 9vw, 82px); }
+.family-main section, .trends {
+  border-radius: 12px;
+  color: #264330;
+  background: #fffdf1;
+  border: 1px solid #d2ddbe;
+  box-shadow: 0 3px #dce4cb;
+  padding: clamp(15px, 2.5vw, 24px);
+  margin-block: 20px;
+}
+.family-main h2, .trends h2 { font-size: 21px; }
+.family-main p, .trends p { font-size: 15px; line-height: 1.65; margin-top: 8px; color: #476145; }
+.family-actions, .offline-note { display: flex; flex-wrap: wrap; gap: 12px; margin: 14px 0 3px; align-items: center; }
+.offline-note { margin: 0 0 10px; justify-content: center; color: var(--ivory); }
+.family-main .button, .parent-main .button { min-height: 48px; font-size: 15px; padding: 10px 16px; }
+.family-main [role=status]:not(:empty) { margin-top: 16px; padding: 12px; background: #edf2e2; color: #304e32; }
+#preview [data-action=restore] { background: #813827; color: white; border-color: #652711; }
+.trend-grid { margin-block: 18px; }
+.trend-grid > div { padding: 14px; background: #edf2e2; border-radius: 9px; }
+.trend-grid .bar { height: 9px; border-radius: 9px; margin-block: 5px; background: #cedabe; overflow: hidden; }
+.trend-grid i { display: block; height: 100%; background: #647f6a; }
+.trend-grid .bar:last-child i { background: #22603b; }
+.trends .button::after { content: ' · 关闭'; }
+.trends [aria-pressed=true] { background: #285539; color: white; }
+.trends [aria-pressed=true]::after { content: ' · 开启'; }
+@media (max-width: 620px) {
+  .trend-grid { grid-template-columns: 1fr; }
+  .slots button { flex-direction: column; gap: 4px; font-size: 16px; }
+  .parent-main .section-heading { flex-wrap: wrap; gap: 10px; }
+  .cover .brand span { display: none; }
+}

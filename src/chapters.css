@@ -1,0 +1,133 @@
+/* Paired lessons stay visible together, including on older saves. */
+.worlds > p { color: var(--ivory); margin: -8px 0 18px; font-size: 15px; }
+.chapters {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 18px;
+}
+.chapter {
+  padding: 12px;
+  border-radius: 16px;
+  border: 1px solid #9e8d57;
+  background: linear-gradient(145deg,#234739,#102d25);
+  box-shadow: inset 0 0 0 3px #0b211988, 0 4px 0 #081e19;
+}
+.chapter.current {
+  background: var(--paper);
+  color: var(--ink);
+  border-color: var(--gold);
+  box-shadow: var(--rim);
+}
+.chapter h3, .chapter button { display: flex; align-items: center; gap: 10px; }
+.chapter h3 { font-size: 14px; font-weight: 600; }
+.chapter h3 b { font: bold clamp(18px,1.6vw,22px) var(--display); display: block; }
+.chapter h3 img { width: clamp(62px,6vw,85px); aspect-ratio: 1; }
+.chapter button {
+  width: 100%;
+  margin-top: 8px;
+  padding: 6px 10px;
+  min-height: 50px;
+  line-height: 1.25;
+  background: #e6efc3;
+  color: #264326;
+  font-size: 15px;
+  border: 1px solid #8b9c6b;
+  border-radius: 9px;
+  text-align: left;
+  font-weight: 700;
+}
+.chapter button span, .leaf { font-size: 14px; margin-left: auto; white-space: nowrap; }
+.chapter button b { min-width: 22px; font-size: 17px; text-align: center; color: inherit; }
+.chapter button:disabled { color: #d1dbcb; background: #112d27; border-color: #78997b66; }
+.current button:disabled { color: #625231; background: #f1dbac; }
+.chapter button[aria-current] { background: #266044; border-color: #ffec93; color: white; box-shadow: 0 3px #113e29; }
+.chapter button:enabled:hover { filter: brightness(1.09); }
+.leaf { text-align: center; font-style: normal; }
+.leaf::before {
+  display: block;
+  content: '';
+  width: 18px;
+  height: 23px;
+  margin: 0 auto 4px;
+  border-radius: 90% 0 85% 0;
+  transform: rotate(15deg);
+  border: 2px solid currentColor;
+  opacity: .55;
+}
+.leaf.gold { color: #ffda70; }
+.current .leaf.gold { color: #77440b; }
+.leaf.gold::before {
+  background: linear-gradient(128deg,#ffef88 41%,#c0841a 42% 50%,#f4b432 51%);
+  border-color: #ffea7d;
+  opacity: 1;
+  box-shadow: 0 1px 4px #6e4204;
+}
+.result-main > .leaf-note { color: #714208; background: #ffed99; padding: 6px; border-radius: 2em; }
+.journey .result-main > .leaf-note { color: #714208; }
+.album { display: grid; grid-template-columns: repeat(12,1fr); margin: 2vh 0; }
+.album img { width: 100%; aspect-ratio: 1; }
+.recap h2 { font: bold 20px var(--display); color: var(--gold); }
+.routes {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  align-content: center;
+  gap: 14px;
+  text-align: center;
+  background: #0a271aca;
+  font-size: 16px;
+}
+.routes strong { font: bold 24px var(--display); color: var(--gold); }
+.routes div { display: flex; gap: 12px; justify-content: center; }
+.routes button {
+  display: grid;
+  gap: 6px;
+  background: var(--paper);
+  border-radius: 12px;
+  box-shadow: var(--rim);
+  font-size: clamp(18px,1.7vw,24px);
+  font-weight: bold;
+  color: var(--ink);
+  border: 2px solid #764418;
+  padding: 14px clamp(10px,2vw,32px);
+}
+.routes button[aria-pressed="true"] {
+  background: #29603b;
+  color: #fffada;
+  border-color: var(--gold);
+  outline: 2px solid var(--gold);
+}
+.routes button[aria-pressed="true"]::before { content: '✓'; position: absolute; margin: -14px 0 0 -6px; font-size: 14px; }
+.routes small { font-size: 14px; }
+.scene {
+  display: block;
+  aspect-ratio: 1;
+  width: min(94%, 27dvh, 200px);
+  background-size: 300% 200%;
+  background-position: var(--x) var(--y);
+  border-radius: 10px;
+}
+.compare-word .scene { width: min(20dvh, 120px); margin: 3px auto; }
+.picnic { display: grid; gap: 12px; grid-template-columns: repeat(3,minmax(0,1fr)); margin-top: 16px; }
+.picnic button {
+  display: grid;
+  background: white;
+  border: 1px solid #a1b88d;
+  border-radius: 12px;
+  padding: 6px;
+  justify-items: center;
+}
+.picnic .scene { width: min(100%,16dvh); }
+.picnic b { font-size: 18px; }
+@media (max-width: 1160px) { .chapters { grid-template-columns: repeat(3,minmax(0,1fr)); } }
+@media (max-width: 920px) {
+  .chapters { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .routes div { gap: 8px; }
+  .routes button { padding: 14px 10px; }
+}
+@media (max-width: 645px) {
+  .chapters { grid-template-columns: 1fr; }
+  .album { grid-template-columns: repeat(6,1fr); }
+  .picnic { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}

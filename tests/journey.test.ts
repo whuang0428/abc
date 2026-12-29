@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { WORDS, LEVELS } from '../src/content.ts';
 import { QuestionDeck } from '../src/questions.ts';
-import { freshProgress, markSeen, recordFirstChoice, completeLevel, saveProgress, loadProgress, STORAGE_KEY } from '../src/progress.ts';
+import { freshProgress, markSeen, recordFirstChoice, recordLessonWord, saveProgress, loadProgress, STORAGE_KEY } from '../src/progress.ts';
 import { simulatePlay, PRESSURE_LEVELS } from '../scripts/simulate.ts';
 
 // Domain integration only. Audio playback and tablet layout require UI checks.
@@ -35,13 +35,11 @@ test('24 gardens in slow mode teach all 120 words and preserve learning, stars, 
     let previousAmmoSpent = 0;
     let previousAppearedAt = -Infinity;
     const result = simulatePlay({
-      rows: level.rows as 3 | 5, totalZombies: level.totalZombies, spawnInterval: level.spawnInterval,
-      // Exercise the full curriculum through the existing retry mode, without
-      // requiring one fixed ordinary-mode strategy to win every tuning change.
+      lesson: true, rows: level.rows as 3 | 5, totalZombies: level.totalZombies, spawnInterval: level.spawnInterval,
       seed: level.id, accuracy: 1, responseSeconds: 6, wallUnlocked: level.id >= 3, slow: true,
-      answer: number => number % 7 !== 0,
+      answer: number => number !== 5,
       onAnswer: (correct, id, battle) => {
-        const question = deck.next();
+        const question = deck.nextMissing();
         assert.equal(question.id, id);
         assert.equal(question.answered, false);
         assert.equal(question.options.length, 3);
@@ -55,6 +53,7 @@ test('24 gardens in slow mode teach all 120 words and preserve learning, stars, 
         levelWords.add(question.word.id);
         totalAnswers++;
         recordFirstChoice(progress, question.word.id, correct, totalAnswers * 1000);
+        recordLessonWord(progress, level.id, question.word.id);
         if (correct) {
           levelCorrect++;
           totalCorrect++;
@@ -74,7 +73,10 @@ test('24 gardens in slow mode teach all 120 words and preserve learning, stars, 
     });
     assert.equal(result.outcome, 'won', `Garden ${level.id} is completable with active gardening and spaced answers`);
     assert.ok(level.wordIds.every(id => levelWords.has(id)), `Garden ${level.id} exercises its five newly introduced words`);
-    completeLevel(progress, level.id);
+    assert.equal(result.answers, 5);
+    assert.equal(result.correct, 4, 'A wrong answer on the last word still completes the lesson');
+    assert.equal(progress.pendingLesson, undefined);
+    assert.ok(progress.completed.includes(level.id));
     totalActiveSeconds += result.activeSeconds;
     assert.ok(Math.abs(progress.seconds - totalActiveSeconds) < 1e-7);
     assert.equal(saveProgress(storage, progress), true);
@@ -92,53 +94,58 @@ test('24 gardens in slow mode teach all 120 words and preserve learning, stars, 
   assert.equal(Object.values(progress.stats).reduce((sum, stat) => sum + stat.attempts, 0), totalAnswers);
   assert.equal(Object.values(progress.stats).reduce((sum, stat) => sum + stat.firstCorrect, 0), totalCorrect);
   assert.equal(Object.values(progress.stats).reduce((sum, stat) => sum + stat.assisted, 0), 0);
-  assert.ok(Object.values(progress.stats).some(stat => stat.starEarned));
+  assert.equal(totalAnswers, 120);
+  assert.equal(Object.values(progress.stats).filter(stat => stat.needsReview).length, 24);
+  assert.ok(Object.values(progress.stats).every(stat => !stat.starEarned), 'One attempt per word cannot earn review stars');
 });
 
-test('seeded one-round-reward simulation reproduces wins and losses across all six pressure levels', () => {
+test('seeded lessons end after five submissions and never advance while waiting for an answer', () => {
   for (const [index, configuration] of PRESSURE_LEVELS.entries()) {
     const { rows, totalZombies, spawnInterval } = LEVELS[index];
     assert.deepEqual(configuration, { rows, totalZombies, spawnInterval });
-    const options = { ...configuration, seed: 123, accuracy: 0.85, responseSeconds: 6, wallUnlocked: index >= 2 };
+    const options = { ...configuration, lesson: true, seed: 123, accuracy: 0.85, responseSeconds: 6, wallUnlocked: index >= 2 };
     const first = simulatePlay(options);
     assert.deepEqual(simulatePlay(options), first);
     assert.equal(first.outcome, 'won');
-    assert.ok(first.activeSeconds > configuration.spawnInterval * (configuration.totalZombies - 1) + 30);
+    assert.equal(first.answers, 5);
+    assert.ok(first.activeSeconds < 11 + (configuration.totalZombies - 1) * configuration.spawnInterval / 2);
+    const wrong = simulatePlay({ ...options, accuracy: 0 });
+    assert.equal(wrong.answers, 5);
+    assert.equal(wrong.correct, 0);
+    assert.equal(wrong.outcome, 'won');
     assert.ok(first.ammoSpent <= first.correct);
-    assert.ok(first.modeledWallSeconds >= first.activeSeconds + first.answers * 2.5 - 1e-7);
+    assert.ok(first.modeledWallSeconds >= first.activeSeconds + first.answers * options.responseSeconds - 1e-7);
     const passive = simulatePlay({ ...options, responseSeconds: Infinity });
     assert.deepEqual(simulatePlay({ ...options, responseSeconds: Infinity }), passive);
-    assert.equal(passive.outcome, 'lost');
+    assert.equal(passive.outcome, 'waiting');
     assert.equal(passive.answers, 0);
     assert.equal(passive.ammoSpent, 0);
-    assert.notEqual(passive.failureRow, null);
+    assert.equal(passive.failureRow, null);
+    assert.ok(Math.abs(passive.activeSeconds - 9) < 1e-6);
   }
 });
 
-test('optional multi-shooter gardening covers all roads before adding second and third shooters', () => {
-  const options = { ...PRESSURE_LEVELS[0], seed: 1, accuracy: 1, responseSeconds: 6, wallUnlocked: false };
-  function observe(formation?: 'single' | 'multi') {
-    let peak = 0;
+test('automatic placement runs with or without a child following the lane warnings', () => {
+  const options = { ...PRESSURE_LEVELS[5], lesson: true, seed: 1, accuracy: 1, responseSeconds: 6, wallUnlocked: true };
+  function observe(formation: 'auto' | 'flag') {
+    const flags = new Set<number | null>();
+    const planted = new Set<number>();
     const result = simulatePlay({
       ...options, formation,
-      onStep: ({ state }) => {
-        const counts = Array<number>(state.rows).fill(0);
-        for (const plant of state.plants) if (plant.kind === 'shooter') counts[plant.row]++;
-        if (Math.max(...counts) > peak) {
-          assert.ok(counts.every(count => count >= peak), 'Each road has the previous tier before the first upgrade');
-          peak = Math.max(...counts);
+      onStep: ({ state, focus }) => {
+        flags.add(state.flagRow);
+        for (const plant of state.plants) if (plant.kind === 'shooter') planted.add(plant.row);
+        if (formation === 'flag' && !focus && state.nextWarning && state.nextWarning.secondsUntil < 5.9) {
+          assert.equal(state.flagRow, state.nextWarning.row);
         }
       },
     });
-    return { peak, result };
+    assert.equal(result.outcome, 'won');
+    assert.equal(planted.size, 5);
+    return flags;
   }
-  const baseline = observe();
-  assert.equal(baseline.peak, 1);
-  assert.deepEqual(observe('single'), baseline);
-  assert.equal(observe('multi').peak, 3);
-  const passive = simulatePlay({ ...options, formation: 'multi', responseSeconds: Infinity });
-  assert.equal(passive.answers, 0);
-  assert.equal(passive.ammoSpent, 0);
+  assert.deepEqual(observe('auto'), new Set([null]));
+  assert.deepEqual(observe('flag'), new Set([null, 0, 1, 2, 3, 4]));
 });
 
 test('simulation cannot answer before playback or use listening and explanations to skip the eight-second gap', () => {

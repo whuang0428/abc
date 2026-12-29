@@ -1,11 +1,12 @@
+import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
-import { Battle, PLANT_RULES } from '../src/battle.ts';
+import { Battle } from '../src/battle.ts';
 import type { BattleOptions } from '../src/battle.ts';
 import { PRESSURE_LEVELS } from '../src/content.ts';
 
 export { PRESSURE_LEVELS };
 
-type Formation = 'single' | 'multi';
+type Formation = 'auto' | 'flag';
 
 export interface PlayOptions extends BattleOptions {
   accuracy: number;
@@ -15,6 +16,7 @@ export interface PlayOptions extends BattleOptions {
   wallUnlocked: boolean;
   formation?: Formation;
   step?: number;
+  horizonSeconds?: number;
   answer?: (questionNumber: number) => boolean;
   onAnswer?: (correct: boolean, id: string, battle: Battle) => void;
   onStep?: (battle: Battle, elapsed: number) => void;
@@ -31,73 +33,45 @@ export interface PlayResult {
   frames: number;
 }
 
-/** Only visible enemies and the six-second warning guide placement. */
-function tendGarden(battle: Battle, wallUnlocked: boolean, formation: Formation): void {
-  const { state } = battle;
-  for (const sun of [...state.suns]) battle.collectSun(sun.id);
-  const occupied = (row: number, col: number) => state.plants.some(plant => plant.row === row && plant.col === col);
-  const rows = Array.from({ length: state.rows }, (_, row) => row);
-  if (state.elapsed < 26 && state.plants.filter(plant => plant.kind === 'sunflower').length < 2) {
-    const row = rows.find(row => !occupied(row, 0));
-    if (row !== undefined) battle.plant('sunflower', row, 0);
-    return;
-  }
-  const visibleThreats = [...state.zombies].sort((a, b) => a.x - b.x).map(enemy => enemy.row);
-  const priorities = [...new Set([...visibleThreats, ...(state.nextWarning ? [state.nextWarning.row] : []), ...rows])];
-  const uncovered = priorities.find(row => !state.plants.some(plant => plant.row === row && plant.kind === 'shooter')
-    && !state.zombies.some(enemy => enemy.row === row && enemy.x < 1.05));
-  if (uncovered !== undefined) {
-    battle.plant('shooter', uncovered, 1);
-    return;
-  }
-  const flowerRow = rows.find(row => !occupied(row, 0) && !state.zombies.some(enemy => enemy.row === row && enemy.x < 1));
-  if (flowerRow !== undefined) battle.plant('sunflower', flowerRow, 0);
-  if (wallUnlocked) {
-    const wallRow = priorities.find(row => !occupied(row, 3) && !state.zombies.some(enemy => enemy.row === row && enemy.x < 3.45));
-    if (wallRow !== undefined) battle.plant('wall', wallRow, 3);
-  }
-  if (formation === 'multi' && !state.cardCooldowns.shooter && state.sun >= PLANT_RULES.shooter.cost) {
-    // Keep flowers in column 0 and walls in 3. Reinforce the inner columns first.
-    for (const col of [1, 2, 4]) {
-      const row = priorities.find(row => !occupied(row, col)
-        && !state.zombies.some(enemy => enemy.row === row && enemy.x < col + 0.45));
-      if (row !== undefined) {
-        battle.plant('shooter', row, col);
-        return;
-      }
-    }
-  }
-}
-
 export function simulatePlay(options: PlayOptions): PlayResult {
-  const battle = new Battle(options);
+  const battle = new Battle({ ...options, auto: true });
   let rng = (options.seed ?? 1) ^ 0xA5A5A5A5;
   const random = () => ((rng = Math.imul(rng, 1664525) + 1013904223 >>> 0) / 4294967296);
-  let nextQuestionAt = 0;
-  let pending: { id: string; appearedAt: number; heardAt: number; answerAt: number } | null = null;
+  let pending: { id: string; heardAt: number; answerAt: number } | null = null;
   let answers = 0;
   let correctAnswers = 0;
   let explanationSeconds = 0;
+  let waiting = false;
   let frames = 0;
   const step = options.step ?? 0.1;
   const prompt = options.promptSeconds ?? 1;
-  if (!Number.isFinite(step) || step <= 1e-7 || !Number.isFinite(prompt) || prompt < 0 || !(options.responseSeconds >= 0)) {
+  const horizon = options.horizonSeconds ?? 700;
+  if (!Number.isFinite(horizon) || horizon <= 0 || !Number.isFinite(step) || step <= 1e-7 || !Number.isFinite(prompt) || prompt < 0 || !(options.responseSeconds >= 0)) {
     throw new RangeError('Invalid simulation timing');
   }
   battle.start();
-  while (battle.state.phase === 'playing' && battle.state.elapsed < 700) {
-    // Playback and deliberation use foreground seconds. Spawn, production and
-    // the eight-second question gap all use the shared protected world clock.
+  while (battle.state.phase === 'playing' && battle.state.elapsed < horizon) {
     const now = frames * step;
-    tendGarden(battle, options.wallUnlocked, options.formation ?? 'single');
-    if (!pending && battle.canAsk && battle.state.elapsed + 1e-8 >= nextQuestionAt) {
-      battle.beginQuestion();
-      pending = {
-        id: `question-${answers + 1}`, appearedAt: battle.state.elapsed,
-        heardAt: now + prompt, answerAt: now + Math.max(prompt, options.responseSeconds),
-      };
+    if (!pending && options.formation === 'flag' && battle.state.nextWarning) {
+      battle.selectRow(battle.state.nextWarning.row);
     }
-    if (pending && battle.focus === 'listening' && now + 1e-8 >= pending.heardAt) battle.finishPrompt();
+    if (!pending && battle.questionDue) {
+      battle.beginQuestion();
+      pending = { id: `question-${answers + 1}`,
+        heardAt: now + prompt, answerAt: now + Math.max(prompt, options.responseSeconds) };
+    }
+    if (pending && battle.focus === 'listening' && now + 1e-8 >= pending.heardAt) {
+      battle.finishPrompt();
+      if (pending.answerAt === Infinity) {
+        // A child who has not answered can wait indefinitely. Verify the world
+        // stays frozen instead of spinning until an unreachable active-time cutoff.
+        const frozen = battle.state.elapsed;
+        battle.update(horizon);
+        assert.equal(battle.state.elapsed, frozen);
+        waiting = true;
+        break;
+      }
+    }
     if (pending && now + 1e-8 >= pending.answerAt) {
       battle.endQuestion();
       const correct = options.answer?.(answers + 1) ?? random() < options.accuracy;
@@ -112,7 +86,7 @@ export function simulatePlay(options: PlayOptions): PlayResult {
         battle.setPaused(false);
       }
       options.onAnswer?.(correct, pending.id, battle);
-      nextQuestionAt = Math.max(pending.appearedAt + 8, battle.state.elapsed + (correct ? Math.max(1.4, prompt) : 0));
+      if (options.lesson && answers === 5) battle.finishLesson();
       pending = null;
     }
     const before = battle.state.elapsed;
@@ -121,7 +95,7 @@ export function simulatePlay(options: PlayOptions): PlayResult {
     frames++;
   }
   return {
-    outcome: battle.state.phase,
+    outcome: waiting ? 'waiting' : battle.state.phase,
     activeSeconds: battle.state.elapsed,
     modeledWallSeconds: frames * step + explanationSeconds,
     failureRow: battle.state.phase === 'lost' ? battle.state.zombies.find(enemy => enemy.x <= -0.5 + 1e-8)?.row ?? null : null,
@@ -135,19 +109,78 @@ function median(values: number[]): number {
   values.sort((a, b) => a - b);
   return (values[Math.floor((values.length - 1) / 2)] + values[Math.floor(values.length / 2)]) / 2;
 }
-export function comparePolicies(seedCount = 100, formation: Formation = 'single'): object[] {
+
+// The same seeds and answer sequences should give identical combat outcomes
+// for different thinking times. All-wrong and silent are distinct cases.
+export const battlePolicies = [
+  { name: 'attentive', accuracy: .85, responseSeconds: 6 },
+  { name: 'deliberate', accuracy: .85, responseSeconds: 15 },
+  { name: 'guess', accuracy: 1 / 3, responseSeconds: 1 },
+  { name: 'all-wrong', accuracy: 0, responseSeconds: 6 },
+  { name: 'silent', accuracy: 0, responseSeconds: Infinity },
+] as const;
+
+export function checkBattleSeries(config: BattleOptions, policy: typeof battlePolicies[number],
+  formation: Formation, wallUnlocked: boolean, detailed: boolean) {
+  const rescues: number[][] = [];
+  const silent = policy.name === 'silent';
+  let openedOnTarget = 0;
+  const games = Array.from({ length: 100 }, (_, seed) => {
+    let opening = config.firstRow !== undefined;
+    const onStep = ({ state }: Battle) => {
+      if (opening) {
+        const shooter = state.plants.find(p => p.kind === 'shooter');
+        if (shooter) {
+          opening = false;
+          if (shooter.row === config.firstRow && !state.spawned) openedOnTarget++;
+        }
+      }
+      if (detailed) rescues[seed] = state.rescueActivations;
+    };
+    const game = simulatePlay({ ...config, ...policy, formation, seed, step: .1, promptSeconds: 1,
+      wallUnlocked, onStep: detailed || opening ? onStep : undefined });
+    if (silent) {
+      assert.equal(game.outcome, 'waiting');
+      assert.equal(game.answers, 0);
+      assert.equal(game.ammoSpent, 0);
+      assert.equal(game.rescuesUsed, 0);
+    } else {
+      assert.ok(game.outcome === 'won' || game.outcome === 'lost', 'Simulation did not finish');
+      assert.ok(game.ammoSpent <= game.correct);
+      if (config.lesson) {
+        assert.equal(game.answers, 5, 'All five lesson questions must be reachable');
+        assert.equal(game.outcome, 'won', 'Lesson completes regardless of accuracy');
+        assert.ok(game.activeSeconds >= 69 && game.activeSeconds < 90, 'Unexpected five-word lesson duration');
+      }
+    }
+    return game;
+  });
+  const times = games.map(g => g.modeledWallSeconds).sort((a, b) => a - b);
+  const wins = games.filter(g => g.outcome === 'won').length;
+  const waiting = games.filter(g => g.outcome === 'waiting').length;
+  const lossesByRoad = Array.from({ length: config.rows }, (_, row) => games.filter(g => g.failureRow === row).length);
+  assert.equal(wins + waiting + lossesByRoad.reduce((sum, value) => sum + value, 0), games.length);
+  return { games, summary: {
+    wins, waiting, rescues: games.reduce((sum, g) => sum + g.rescuesUsed, 0),
+    medianSeconds: Math.round((times[49] + times[50]) * 5) / 10, p90Seconds: Math.round(times[89] * 10) / 10,
+    lossesByRoad, cartsBySeedAndRoad: detailed ? rescues : undefined,
+    openedOnTarget: config.firstRow !== undefined ? openedOnTarget : undefined,
+  } };
+}
+
+export function comparePolicies(seedCount = 100, formation: Formation = 'auto'): object[] {
   return PRESSURE_LEVELS.flatMap((config, index) => [
     { name: 'attentive-85-percent', accuracy: 0.85, responseSeconds: 6 },
     { name: 'deliberate-85-percent', accuracy: 0.85, responseSeconds: 10 },
     { name: 'uniform-fast-guess', accuracy: 1 / 3, responseSeconds: 1 },
     { name: 'no-submissions', accuracy: 0, responseSeconds: Infinity },
   ].map(policy => {
-    const games = Array.from({ length: seedCount }, (_, seed) => simulatePlay({ ...config, ...policy, seed, formation, wallUnlocked: index >= 2 }));
+    const games = Array.from({ length: seedCount }, (_, seed) => simulatePlay({ ...config, ...policy, seed, formation, lesson: true, wallUnlocked: index >= 2 }));
     return {
       pressureLevel: index + 1, policy: policy.name, games: seedCount,
       wins: games.filter(game => game.outcome === 'won').length,
       losses: games.filter(game => game.outcome === 'lost').length,
-      unfinished: games.filter(game => game.outcome !== 'won' && game.outcome !== 'lost').length,
+      waiting: games.filter(game => game.outcome === 'waiting').length,
       medianActiveSeconds: Math.round(median(games.map(game => game.activeSeconds)) * 10) / 10,
       medianModeledWallSeconds: Math.round(median(games.map(game => game.modeledWallSeconds)) * 10) / 10,
       medianAnswers: median(games.map(game => game.answers)),
@@ -160,8 +193,8 @@ export function comparePolicies(seedCount = 100, formation: Formation = 'single'
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   console.log(JSON.stringify({
-    caveat: 'Seeds 0–99. Both formations collect each sun immediately and use visible threats and warnings. The default uses one shooter per road, the optional comparison up to three. Responses take 6, 10 or 1 seconds including an assumed 1-second prompt, or no submission. Explanations add 3 wall seconds. Actual audio, manual replay, resource loading and human gardening delays are unmeasured. Failure rows are zero-based.',
+    caveat: 'Seeds 0–99. Lessons use the same automatic gardening as the game. The optional comparison moves the flag to each visible warning. Responses take 6, 10 or 1 seconds including an assumed 1-second prompt, or no submission. Explanations add 3 wall seconds. Actual audio, manual replay, resource loading and human gardening delays are unmeasured. Waiting times stop at the unanswered prompt. Failure rows are zero-based.',
     policies: comparePolicies(),
-    multiShooterPolicies: process.argv.includes('--compare') ? comparePolicies(100, 'multi') : undefined,
+    flagPolicies: process.argv.includes('--compare') ? comparePolicies(100, 'flag') : undefined,
   }, null, 2));
 }

@@ -1,24 +1,24 @@
 import { PLANT_RULES } from './battle.ts';
-import type { Battle, BattleState, PlantKind, Zombie } from './battle.ts';
+import type { Battle, BattleState, Zombie } from './battle.ts';
 
 interface Sprite {
   element: HTMLElement;
   bar: HTMLElement | null;
   kind: string;
+  row: number;
   x: number;
   hp?: number;
   biting: boolean;
   frame?: number;
   action?: { name: 'firing' | 'aiming'; start: number };
 }
-interface SunSprite { element: HTMLButtonElement; top: number }
 
 function setText(node: HTMLElement, text: string): void {
   if (node.textContent !== text) node.textContent = text;
 }
 
 function lanes(rows: number[]): string {
-  return `第 ${[...new Set(rows)].map(row => row + 1).join('、')} 路`;
+  return `第 ${rows.map(row => row + 1).join('、')} 路`;
 }
 
 // Each strip is one row. Percentages span the distance from first to last cell.
@@ -28,35 +28,31 @@ function pose(sprite: Sprite, frame: number, count: number): void {
   sprite.element.style.backgroundPositionX = `${frame / (count - 1) * 100}%`;
 }
 
-function zombiePose(z: Zombie, elapsed: number): number {
+function zombiePose(z: Zombie, elapsed: number, slow: boolean): number {
   // Hold the bite even if its victim disappeared during the same update.
-  if (z.lastBite && (!z.targetId || z.targetId === z.lastBite.targetId)) {
+  if (z.lastBite && (!z.targetId || z.lastBite.targetId === z.targetId)) {
     const age = elapsed - z.lastBite.at;
     if (age < .18) return 11;
     if (z.targetId && age < .6) return age < .4 ? 12 : 13;
   }
   if (z.targetId) return z.biteElapsed < 1 ? 8 : z.biteElapsed < 1.65 ? 9 : 10;
-  // Sample from world position, so walking also slows down in retry mode.
-  return Math.floor((6 - z.x) * 80 + z.row * 3) % 8;
+  // Both travel speeds use a readable stride. The world clock stops during questions.
+  return Math.floor(elapsed * (slow ? 6 : 8) + z.row * 3) % 8;
 }
 
 /** Cache DOM references and only write values that have actually changed. */
 export class BattleRenderer {
   private sprites = new Map<string, Sprite>();
-  private suns = new Map<string, SunSprite>();
   private timers = new Set<ReturnType<typeof setTimeout>>();
   private uiKey = '';
-  private slotKey = '';
-  private cardKey = '';
+  private laneKey = '';
   private rescueKey = '';
-  private lastShot = '';
-  private spent = 0;
+  private lastDraw = -1;
+  private lastBoost = '';
+  private earned = 0;
   private layer: HTMLElement;
-  private sunLayer: HTMLElement;
   private board: HTMLElement;
   private sun: HTMLElement;
-  private gather: HTMLButtonElement;
-  private gatherHint: HTMLElement;
   private event: HTMLElement;
   private ammo: HTMLElement;
   private wave: HTMLElement;
@@ -64,28 +60,20 @@ export class BattleRenderer {
   private warning: HTMLElement;
   private danger: HTMLElement;
   private lane: HTMLElement;
-  private shovel: HTMLElement;
   private rescues: HTMLElement[];
-  private cards: Array<{ element: HTMLButtonElement; cooldown: HTMLElement | null }>;
-  private slots: Array<{ element: HTMLElement; row: number; col: number }>;
+  private choices: HTMLButtonElement[];
   private document: Document;
   private image: (kind: string) => string;
 
   constructor(document: Document, image: (kind: string) => string) {
     this.document = document; this.image = image;
     const node = (id: string) => document.querySelector<HTMLElement>(`#${id}`)!;
-    this.layer = node('battle-entities'); this.sunLayer = node('sun-entities'); this.board = node('battle-board');
+    this.layer = node('battle-entities'); this.board = node('battle-board');
     this.sun = node('sun-count'); this.ammo = node('ammo-count'); this.wave = node('wave-label'); this.fill = node('wave-fill');
-    this.gather = document.querySelector<HTMLButtonElement>('.gather-all')!;
-    this.gatherHint = node('gather-hint'); this.event = node('battle-event');
-    this.warning = node('enemy-warning'); this.shovel = document.querySelector('.shovel-card')!;
+    this.event = node('battle-event'); this.warning = node('enemy-warning');
     this.danger = node('danger'); this.lane = node('danger-lane');
     this.rescues = [...document.querySelectorAll<HTMLElement>('.rescue')];
-    this.cards = [...document.querySelectorAll<HTMLButtonElement>('.plant-card')].map(element => ({ element, cooldown: element.querySelector('.card-cooldown') }));
-    this.slots = [...document.querySelectorAll<HTMLElement>('.plant-slot')].map(element => {
-      const [row, col] = element.dataset.id!.split(',').map(Number);
-      return { element, row, col };
-    });
+    this.choices = [...document.querySelectorAll<HTMLButtonElement>('.lane-choice')];
   }
 
   private later(action: () => void, delay: number): void {
@@ -93,14 +81,21 @@ export class BattleRenderer {
     this.timers.add(timer);
   }
 
-  dispose(): void {
-    this.timers.forEach(clearTimeout);
-    this.timers.clear(); this.sprites.clear(); this.suns.clear();
+  private highlight(node: HTMLElement): void {
+    node.classList.add('lit');
+    this.later(() => node.classList.remove('lit'), 550);
   }
 
-  draw(state: BattleState, selected: PlantKind | 'shovel' | null, suspended = false, danger: Battle['danger'] = null): void {
+  dispose(): void {
+    this.timers.forEach(clearTimeout);
+    this.timers.clear(); this.sprites.clear();
+  }
+
+  draw(state: BattleState, suspended = false, danger: Battle['danger'] = null, lesson = false): void {
     const alive = new Set<string>();
-    let plantsChanged = false;
+    const advanced = this.lastDraw !== state.elapsed;
+    this.lastDraw = state.elapsed;
+    const left = (x: number) => `${(x + .5) / (state.cols + 1) * 100}%`;
     const put = (id: string, kind: string, row: number, x: number, hp?: number, maxHp?: number, biting = false) => {
       alive.add(id);
       let sprite = this.sprites.get(id);
@@ -113,12 +108,11 @@ export class BattleRenderer {
         }
         element.style.top = `${(row + 0.5) / state.rows * 100}%`;
         this.layer.append(element);
-        sprite = { element, bar: element.querySelector<HTMLElement>('.health-bar i'), kind, x: NaN, biting: false };
+        sprite = { element, bar: kind === 'pea' ? null : element.querySelector<HTMLElement>('.health-bar i'), kind, row, x: NaN, biting: false };
         this.sprites.set(id, sprite);
-        plantsChanged ||= kind !== 'pea' && kind !== 'zombie';
       }
       const { element, bar } = sprite;
-      if (sprite.x !== x) { element.style.left = `${(x + 0.5) / (state.cols + 1) * 100}%`; sprite.x = x; }
+      if (sprite.x !== x) { element.style.left = left(x); sprite.x = x; }
       if (sprite.biting !== biting) { element.classList.toggle('biting', biting); sprite.biting = biting; }
       if (hp !== undefined && hp !== sprite.hp) {
         if (bar && maxHp) bar.style.width = `${Math.max(0, hp) / maxHp * 100}%`;
@@ -129,15 +123,17 @@ export class BattleRenderer {
       }
       return sprite;
     };
+    const boosted = new Set<number>();
     for (const p of state.plants) {
       const sprite = put(p.id, p.kind, p.row, p.col, p.hp, PLANT_RULES[p.kind].hp);
       if (p.kind !== 'shooter') continue;
-      const shot = this.spent !== state.ammoSpent && state.shooterActions.find(s => s.id === p.id);
+      const shot = advanced && state.shooterActions.find(s => s.id === p.id);
       if (sprite.action && (shot || state.elapsed - sprite.action.start >= .3)) {
         sprite.element.classList.remove(sprite.action.name);
         sprite.action = undefined;
       }
       if (shot) {
+        if (shot.boosted) boosted.add(p.row);
         sprite.action = { name: shot.action, start: state.elapsed };
         sprite.element.classList.add(shot.action);
       }
@@ -145,111 +141,86 @@ export class BattleRenderer {
       pose(sprite, age < .075 ? 0 : age < .16 ? 1 : age < .24 ? 2 : 3, 4);
     }
     for (const z of state.zombies) {
-      const frame = zombiePose(z, state.elapsed);
+      const frame = zombiePose(z, state.elapsed, state.slow);
       pose(put(z.id, 'zombie', z.row, z.x, z.hp, 3, frame >= 8), frame, 14);
     }
-    for (const p of state.projectiles) put(p.id, 'pea', p.row, p.x);
-    for (const [id, { element, kind }] of this.sprites) if (!alive.has(id)) {
+    for (const p of state.projectiles) {
+      if (p.delay && p.delay > 0) continue;
+      const fresh = !this.sprites.has(p.id);
+      const pea = put(p.id, 'pea', p.row, p.x);
+      if (fresh && p.boosted) pea.element.classList.add('boosted');
+    }
+    for (const [id, { element, kind, x, row }] of this.sprites) if (!alive.has(id)) {
       if (kind === 'pea') element.remove();
-      else { element.classList.add('departed'); this.later(() => element.remove(), 300); }
-      plantsChanged ||= kind !== 'pea' && kind !== 'zombie';
+      else {
+        const cart = state.carts[row];
+        element.classList.add(kind === 'zombie' && cart !== null && x <= cart + .2 ? 'flattened' : 'departed');
+        this.later(() => element.remove(), 300);
+      }
       this.sprites.delete(id);
     }
-    const sunIds = new Set<string>();
-    for (const sun of state.suns) {
-      sunIds.add(sun.id);
-      let sprite = this.suns.get(sun.id);
-      if (!sprite) {
-        const element = this.document.createElement('button');
-        element.className = 'collectible-sun'; element.dataset.action = 'collect-sun'; element.dataset.id = sun.id;
-        element.setAttribute('aria-label', '收集 25 阳光'); element.innerHTML = this.image('sun');
-        element.style.left = `${(sun.x + .5) / (state.cols + 1) * 100}%`;
-        this.sunLayer.append(element); sprite = { element, top: NaN }; this.suns.set(sun.id, sprite);
-      }
-      const top = (sun.row + .5) / state.rows * 100 * (sun.fallDuration ? Math.min(1, sun.age / sun.fallDuration) : 1);
-      if (sprite.top !== top) { sprite.element.style.top = `clamp(24px, ${top}%, calc(100% - 24px))`; sprite.top = top; }
-    }
-    for (const [id, sprite] of this.suns) if (!sunIds.has(id)) { sprite.element.remove(); this.suns.delete(id); }
 
-    const cooldowns = Object.values(state.cardCooldowns).map(Math.ceil).join(',');
-    const warning = state.nextWarning ? `第 ${state.nextWarning.row + 1} 路 · ${Math.ceil(state.nextWarning.secondsUntil)} 秒后来客` : '';
+    // The cart's front and the enemy use the same lawn coordinate system.
+    const running: number[] = [];
+    state.carts.forEach((x, row) => {
+      if (x === null) return;
+      running.push(row);
+      if (advanced) this.rescues[row].style.left = left(x);
+    });
+    const warning = state.nextWarning ? `第 ${state.nextWarning.row + 1} 路 · ${Math.ceil(state.nextWarning.secondsUntil)} 秒后来客`
+      : state.openingRow !== undefined ? `目标 · 第 ${state.openingRow + 1} 路` : '';
     const alert = danger ? `第 ${danger.row + 1} 路${danger.covered ? '危险' : '缺射手'}` : '';
     const cleared = state.spawned - state.zombies.length;
-    const rescueKey = state.rescues.join(',');
-    const cardKey = `${state.sun}|${selected}|${cooldowns}`;
-    const key = `${cardKey}|${state.suns.length}|${state.ammo}|${state.ammoSpent}|${cleared}|${state.phase}|${suspended}|${warning}|${alert}|${rescueKey}`;
-    if (key === this.uiKey && !plantsChanged) return;
-    this.uiKey = key;
+    const rescueKey = `${state.rescues}|${running}`;
     const active = !suspended && state.phase === 'playing';
+    const laneKey = `${state.phase}|${suspended}|${state.flagRow}|${state.nextWarning?.row}|${state.openingRow}`;
+    const key = `${lesson}|${state.sun}|${state.ammo}|${state.ammoSpent}|${cleared}|${state.phase}|${warning}|${alert}|${rescueKey}|${laneKey}`;
+    if (key === this.uiKey) return;
+    this.uiKey = key;
+    if (Number(this.sun.textContent) < state.sun) this.highlight(this.sun);
     setText(this.sun, String(state.sun));
-    setText(this.gatherHint, state.suns.length ? `收取 ×${state.suns.length}` : '收取');
-    const label = `已有 ${state.sun} 阳光，可收取 ${state.suns.length} 颗`;
-    if (this.gather.getAttribute('aria-label') !== label) this.gather.setAttribute('aria-label', label);
-    const disabled = !active || !state.suns.length;
-    if (this.gather.disabled !== disabled) this.gather.disabled = disabled;
-    setText(this.ammo, `${state.ammo} / 12`);
-    setText(this.wave, state.phase === 'ready' ? '准备防线' : `已清除 ${cleared} / ${state.totalZombies}`);
-    const width = `${cleared / state.totalZombies * 100}%`;
-    if (this.fill.style.width !== width) this.fill.style.width = width;
+    setText(this.ammo, String(state.ammo));
+    if (this.earned !== state.shots) {
+      this.earned = state.shots;
+      this.highlight(this.ammo);
+    }
+    if (!lesson) {
+      setText(this.wave, state.phase === 'ready' ? '准备防线' : `已清除 ${cleared} / ${state.totalZombies}`);
+      const width = `${cleared / state.totalZombies * 100}%`;
+      if (this.fill.style.width !== width) this.fill.style.width = width;
+    }
     setText(this.warning, warning);
     if (this.danger.textContent !== alert) {
       this.danger.textContent = alert;
       this.lane.style.top = danger ? `${danger.row / state.rows * 100}%` : '100%';
     }
-    this.board.classList.toggle('frozen', !active);
 
-    if (this.spent !== state.ammoSpent || this.rescueKey !== rescueKey) {
-      if (this.spent !== state.ammoSpent && state.firedRows.length) {
-        const peas = state.shooterActions.filter(shot => shot.action === 'firing').length;
-        this.lastShot = `${lanes(state.firedRows)}齐射 ${peas} 颗（本局 ${state.ammoSpent} 次）`;
-      }
-      this.spent = state.ammoSpent;
-      const used = state.rescues.flatMap((available, row) => available ? [] : [row]);
-      const rescue = used.length ? `${lanes(used)}已用救援` : '';
-      if (rescue || this.lastShot) setText(this.event, [rescue, this.lastShot].filter(Boolean).join(' · '));
-    }
-    if (this.rescueKey !== rescueKey) {
+    if (rescueKey !== this.rescueKey) {
       this.rescueKey = rescueKey;
       this.rescues.forEach((element, row) => {
-        element.classList.toggle('used', !state.rescues[row]);
-        element.setAttribute('title', `第 ${row + 1} 路${state.rescues[row] ? '还有一次救援' : '救援已用完'}`);
+        const moving = state.carts[row] !== null;
+        element.classList.toggle('running', moving);
+        element.classList.toggle('used', !moving && !state.rescues[row]);
+        const status = moving ? '正在救援' : state.rescues[row] ? '还有一次救援' : '救援已用完';
+        element.setAttribute('title', `第 ${row + 1} 路${status}`);
       });
     }
-    if (this.cardKey !== cardKey) {
-      this.cardKey = cardKey;
-      this.drawCards(state, selected);
-    }
+    if (boosted.size) {
+      for (const row of boosted) this.highlight(this.choices[row]);
+      this.lastBoost = `${lanes([...boosted])}强化连射！`;
+    } else if (!state.zombies.length) this.lastBoost = '';
+    setText(this.event, running.length ? `${lanes(running)}小车出发！`
+      : state.ammo ? '连射已准备，遇到来客自动发射'
+      : this.lastBoost || '阳光自动收集 · 每路一次救援');
 
-    // A countdown tick or a shot must not rewrite 25 touch targets.
-    const canPlant = active && selected !== null && selected !== 'shovel'
-      && state.sun >= PLANT_RULES[selected].cost && state.cardCooldowns[selected] === 0;
-    const removing = active && selected === 'shovel';
-    const slotKey = `${canPlant}|${removing}|${state.nextWarning?.row}`;
-    if (slotKey === this.slotKey && !plantsChanged) return;
-    this.slotKey = slotKey;
-    this.slots.forEach(({ element, row, col }) => {
-      const occupied = state.plants.some(p => p.row === row && p.col === col);
-      element.classList.toggle('occupied', occupied);
-      element.classList.toggle('can-plant', canPlant && !occupied);
-      element.classList.toggle('can-remove', removing && occupied);
-      element.classList.toggle('warned', state.nextWarning?.row === row);
-      const action = occupied ? removing ? '铲除' : '已有植物' : canPlant ? '可种植' : '空地';
-      element.setAttribute('aria-label', `第${row + 1}路第${col + 1}格，${action}`);
+    if (laneKey === this.laneKey) return;
+    this.laneKey = laneKey;
+    this.board.classList.toggle('frozen', !active);
+    this.board.classList.toggle('studying', suspended && state.phase === 'playing');
+    this.choices.forEach((button, row) => {
+      button.disabled = !active || (state.openingRow !== undefined && state.openingRow !== row);
+      button.setAttribute('aria-pressed', String(state.flagRow === row));
+      button.classList.toggle('warned', (state.nextWarning?.row ?? state.openingRow) === row);
     });
-  }
-
-  private drawCards(state: BattleState, selected: PlantKind | 'shovel' | null): void {
-    this.cards.forEach(({ element, cooldown }) => {
-      const kind = element.dataset.id as PlantKind;
-      const seconds = Math.ceil(state.cardCooldowns[kind]);
-      const missing = PLANT_RULES[kind].cost - state.sun;
-      element.classList.toggle('selected', selected === kind);
-      element.setAttribute('aria-pressed', String(selected === kind));
-      element.classList.toggle('too-expensive', missing > 0);
-      element.classList.toggle('cooling', seconds > 0);
-      if (cooldown && !element.disabled) setText(cooldown, seconds ? `${seconds} 秒` : missing > 0 ? `差 ${missing}` : '');
-    });
-    this.shovel.classList.toggle('selected', selected === 'shovel');
-    this.shovel.setAttribute('aria-pressed', String(selected === 'shovel'));
   }
 }

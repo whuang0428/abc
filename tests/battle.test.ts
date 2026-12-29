@@ -129,7 +129,7 @@ test('plants respect cost, exact card cooldown, occupancy, bounds and shovel ret
   assert.equal(battle.plant('wall', 1, 0), true);
 });
 
-test('answer rewards are idempotent, capped atomically, and unlocked by first shooter even after shovelling', () => {
+test('answer rewards are idempotent, never block learning, and are unlocked by first shooter even after shovelling', () => {
   const battle = fundedBattle();
   assert.equal(battle.grantAmmo('before-shooter'), false);
   battle.plant('shooter', 0, 0);
@@ -143,12 +143,10 @@ test('answer rewards are idempotent, capped atomically, and unlocked by first sh
     assert.equal(battle.state.ammo, reward);
   }
   assert.equal(battle.state.ammo, 12);
-  assert.equal(battle.canAsk, false);
-  assert.equal(battle.grantAmmo('after-full'), false);
-  battle.state.ammo = 11;
   assert.equal(battle.canAsk, true);
-  assert.equal(battle.grantAmmo('after-full'), true, 'Failed capacity checks do not consume question IDs');
-  assert.equal(battle.state.ammo, 12);
+  assert.equal(battle.grantAmmo('after-full'), true);
+  assert.equal(battle.grantAmmo('after-full'), false);
+  assert.equal(battle.state.ammo, 13);
   battle.state.ammo = 0;
   battle.removePlant(0, 0);
   assert.equal(battle.canAsk, true, 'Questions remain available after the first shooter was planted');
@@ -167,11 +165,14 @@ test('automatic firing waits for a forward same-road target and does not block n
   battle.state.zombies.push(zombie('ahead', 0));
   battle.update(0.05);
   assert.equal(battle.state.ammo, 0);
-  assert.equal(battle.state.projectiles.length, 1);
-  assert.equal(battle.canAsk, true, 'In-flight projectiles do not suppress questions');
+  assert.deepEqual(battle.state.projectiles.map(p => p.delay), [0, .13, .26]);
+  assert.equal(battle.canAsk, true);
+  assert.equal(battle.questionDue, false, 'Wait for the burst to finish before showing the next prompt');
   assert.equal(battle.grantAmmo('during-flight'), true);
   battle.update(1.4);
   assert.equal(battle.state.ammoSpent, 1);
+  assert.equal(battle.questionDue, true);
+  battle.state.zombies.push(zombie('another', 0));
   battle.update(0.1);
   assert.equal(battle.state.ammoSpent, 2);
   assert.equal(battle.state.zombies.find(enemy => enemy.id === 'other-row')!.hp, 3);
@@ -196,13 +197,12 @@ test('distance to home outranks planting order, distance to shooter and a spent 
   const battle = battleWithShooters([0, 4], [2, 0]);
   battle.state.zombies = [zombie('far', 0, 4.45), zombie('undefended', 1, 0.5), zombie('near', 2, 2)];
   battle.state.rescues[0] = false;
-  for (const id of ['first', 'second']) {
-    battle.grantAmmo(id);
-    battle.update(0.05);
-    assert.deepEqual(battle.state.firedRows, [2]);
-    battle.update(1.5);
-  }
-  assert.deepEqual(battle.state.zombies.map(enemy => enemy.hp), [3, 3, 1]);
+  battle.grantAmmo('first');
+  battle.update(0.05);
+  assert.deepEqual(battle.state.firedRows, [2, 0]);
+  assert.deepEqual(battle.state.projectiles.filter(p => p.boosted).map(p => p.row), [2, 2, 2]);
+  battle.update(1);
+  assert.deepEqual(battle.state.zombies.map(enemy => enemy.hp), [2.75, 3]);
 });
 
 test('equal threats prioritize roads without a rescue before rotation', () => {
@@ -211,61 +211,66 @@ test('equal threats prioritize roads without a rescue before rotation', () => {
   battle.state.rescues[2] = false;
   battle.grantAmmo('one');
   battle.update(0.05);
-  assert.deepEqual(battle.state.firedRows, [2]);
+  assert.deepEqual(battle.state.projectiles.filter(p => p.boosted).map(p => p.row), [2, 2, 2]);
+  assert.deepEqual(battle.state.firedRows, [2, 0]);
 });
 
-test('equally distant threats with equal rescues rotate by road regardless of planting order', () => {
+test('equally distant threats rotate boosted fire regardless of planting order', () => {
   const battle = battleWithShooters([2, 0], [0, 0], [1, 0]);
-  battle.state.zombies = [0, 1, 2].map(row => zombie(`target-${row}`, row, 5.4));
   const roads: number[] = [];
   for (let turn = 0; turn < 6; turn++) {
+    battle.state.zombies = [0, 1, 2].map(row => zombie(`target-${turn}-${row}`, row));
     battle.state.ammo = 1;
     battle.update(0.05);
-    roads.push(battle.state.projectiles.at(-1)!.row);
-    battle.update(1.5);
+    roads.push(battle.state.projectiles.find(p => p.boosted)!.row);
+    battle.update(1.35);
   }
   assert.deepEqual(roads, [0, 1, 2, 0, 1, 2]);
   assert.equal(battle.state.ammoSpent, 6);
 });
 
-test('a volley only includes shooters able to hit the chosen enemy, even on the same road', () => {
+test('a burst only includes shooters able to hit the chosen enemy, even on the same road', () => {
   const battle = battleWithShooters([0, 0], [0, 1], [0, 3]);
-  battle.state.zombies = [zombie('passed-front-shooter', 0, 2), zombie('behind', 0)];
+  const { state } = battle;
+  state.zombies = [zombie('passed-front-shooter', 0, 2), zombie('behind', 0)];
   battle.grantAmmo('one');
   battle.update(0.05);
-  assert.equal(battle.state.projectiles.length, 2);
-  assert.equal(battle.state.plants[2].attackCooldown, 0);
+  assert.deepEqual(state.projectiles.filter(p => p.boosted).map(p => p.x), [1.3, 0.3, 1.3]);
+  assert.deepEqual(state.projectiles.filter(p => !p.boosted).map(p => p.x), [3.3]);
   battle.update(0.5);
-  assert.deepEqual(battle.state.zombies.map(enemy => enemy.hp), [1, 3]);
+  assert.deepEqual(state.zombies.map(enemy => enemy.hp), [2.75]);
 });
 
-test('the next road can fire while all shooters facing the closest threat are cooling down', () => {
-  const battle = battleWithShooters([0, 0], [0, 1], [1, 0]);
+test('a correct answer can immediately reinforce an ordinary attack during its cooldown', () => {
+  const battle = battleWithShooters([0, 0], [1, 0]);
   battle.state.zombies = [zombie('near', 0, 2), zombie('far', 1)];
-  battle.grantAmmo('first');
   battle.update(0.5);
-  assert.equal(battle.state.zombies[0].hp, 1);
-  battle.grantAmmo('second');
+  assert.equal(battle.state.zombies[0].hp, 2.75);
+  assert.ok(battle.state.plants[0].attackCooldown > 0);
+  battle.grantAmmo('first');
   battle.update(0.05);
-  assert.deepEqual(battle.state.firedRows, [1]);
+  assert.deepEqual(battle.state.firedRows, [0]);
+  assert.equal(battle.state.ammoSpent, 1);
+  battle.update(.8);
+  assert.deepEqual(battle.state.zombies.map(z => z.id), ['far']);
 });
 
-test('an enemy already covered by incoming damage does not consume the next volley', () => {
+test('an enemy already covered by incoming damage does not consume the next burst', () => {
   const battle = battleWithShooters([0, 0], [0, 1], [2, 0]);
   const { state } = battle;
   state.zombies = [zombie('near', 0, 3, 2), zombie('behind', 0, 3.5), zombie('other-road', 2, 4)];
-  state.projectiles.push({ id: 'incoming', row: 0, x: 0.3 });
+  state.projectiles.push({ id: 'incoming', row: 0, x: 0.3, boosted: true });
   battle.grantAmmo('finish-near');
   battle.update(0.05);
-  assert.deepEqual(state.firedRows, [0]);
-  assert.equal(state.projectiles.length, 2);
-  assert.deepEqual(state.plants.map(plant => plant.attackCooldown), [0, 1.5, 0]);
+  assert.deepEqual(state.firedRows, [0, 2]);
+  assert.equal(state.projectiles.length, 3);
+  assert.deepEqual(state.plants.map(plant => plant.attackCooldown), [0, 1.5, 1.5]);
   assert.deepEqual(battle.danger, { row: 0, covered: true }, 'The next enemy is guarded while the first is still intercepting shots');
   battle.grantAmmo('help-other-road');
   battle.update(0.05);
   assert.deepEqual(state.firedRows, [2]);
-  battle.update(1);
-  assert.deepEqual(state.zombies.map(enemy => enemy.hp), [3, 2]);
+  battle.update(1.2);
+  assert.deepEqual(state.zombies.map(enemy => enemy.hp), [2.75]);
 });
 
 test('firing roads include simultaneous volleys even after a close hit in the same frame', () => {
@@ -276,85 +281,58 @@ test('firing roads include simultaneous volleys even after a close hit in the sa
   assert.deepEqual(battle.state.firedRows, [0, 2]);
   assert.equal(battle.state.ammoSpent, 2);
   assert.equal(battle.state.zombies[0].hp, 2);
-  assert.deepEqual(battle.state.projectiles.map(pea => pea.row), [2, 2]);
+  assert.deepEqual(battle.state.projectiles.map(pea => pea.row), [0, 0, 2, 2, 2]);
   battle.update(0.1);
   assert.deepEqual(battle.state.firedRows, []);
 });
 
-test('first listening freezes the entire world and the next three foreground seconds run at half speed', () => {
-  const setup = () => {
-    const battle = fundedBattle();
-    const row = battle.state.spawnSchedule[0].row;
-    battle.update(29);
-    battle.plant('shooter', row, 0);
-    battle.plant('sunflower', row, 1);
-    battle.grantAmmo('previous');
-    battle.update(1);
-    return battle;
-  };
-  const battle = setup(), baseline = setup();
-  assert.equal(battle.state.projectiles.length, 1);
-  battle.beginQuestion();
-  battle.update(20);
-  assert.equal(battle.focus, 'listening');
-  assert.deepEqual(battle.state, baseline.state);
-  battle.finishPrompt();
+test('listening, thinking, and repeated audio all freeze the entire world until submission', () => {
+  const battle = fundedBattle();
+  const row = battle.state.spawnSchedule[0].row;
+  battle.update(29);
+  battle.plant('shooter', row, 0);
+  battle.plant('sunflower', row, 1);
+  battle.grantAmmo('previous');
   battle.update(1);
-  baseline.update(0.5);
-  assert.equal(battle.focus, 'thinking');
-  assert.deepEqual(battle.state, baseline.state);
-  battle.setPaused(true);
-  battle.update(100);
-  battle.setPaused(false);
+  assert.equal(battle.state.projectiles.length, 3);
+  const frozen = structuredClone(battle.state);
   battle.beginQuestion();
+  for (let i = 0; i < 4; i++) {
+    assert.equal(battle.focus, 'listening');
+    battle.update(20);
+    battle.finishPrompt();
+    battle.update(90);
+    assert.equal(battle.focus, 'thinking');
+    battle.setPaused(true);
+    battle.update(100);
+    battle.setPaused(false);
+    assert.equal(battle.selectRow(row), false);
+    assert.equal(battle.removePlant(row, 0), false);
+    assert.equal(battle.collectSun(frozen.suns[0].id), false);
+    assert.deepEqual(battle.state, frozen);
+    battle.beginReplay();
+  }
+  battle.endQuestion();
   battle.finishPrompt();
-  battle.update(2);
-  baseline.update(1);
+  battle.beginReplay();
+  battle.update(1);
   assert.equal(battle.focus, null);
-  assert.deepEqual(battle.state, baseline.state);
-  battle.update(2);
-  baseline.update(2);
-  assert.deepEqual(battle.state, baseline.state);
+  assert.ok(Math.abs(battle.state.elapsed - 31) < 1e-7);
 });
 
-test('only the first replay per question freezes time, capped at two unpaused seconds or clip end', () => {
-  const battle = fundedBattle();
-  battle.plant('shooter', 0, 0);
-  battle.beginQuestion();
-  battle.finishPrompt();
-  battle.beginReplay();
-  battle.update(1);
-  battle.setPaused(true);
-  battle.update(30);
-  battle.setPaused(false);
-  battle.beginReplay();
-  battle.update(0.9);
-  assert.equal(battle.state.elapsed, 0);
-  assert.equal(battle.focus, 'listening');
-  battle.update(4.1); // Last 0.1 replay second, three half-speed seconds, one normal second.
-  assert.ok(Math.abs(battle.state.elapsed - 2.5) < 1e-7);
-  assert.equal(battle.focus, null);
-  battle.finishPrompt();
-  battle.beginReplay();
-  battle.beginQuestion();
-  battle.update(1);
-  assert.ok(Math.abs(battle.state.elapsed - 3.5) < 1e-7);
-  battle.endQuestion();
-  battle.beginQuestion();
-  battle.finishPrompt();
-  battle.beginReplay();
-  battle.update(0.3);
-  battle.finishPrompt();
-  assert.equal(battle.focus, 'thinking');
-  battle.beginReplay();
-  battle.update(1);
-  assert.ok(Math.abs(battle.state.elapsed - 4) < 1e-7);
-  battle.endQuestion();
-  battle.finishPrompt();
-  battle.beginReplay();
-  battle.update(1);
-  assert.equal(battle.focus, null);
-  assert.ok(Math.abs(battle.state.elapsed - 5) < 1e-7);
+test('ordinary shots can independently defeat a full-health enemy with no rewards', () => {
+  const battle = battleWithShooters([0, 0]);
+  const { state } = battle;
+  state.zombies = [zombie('first', 0)];
+  battle.update(.05);
+  assert.equal(state.projectiles.length, 1);
+  assert.equal(state.projectiles[0].boosted, false);
+  battle.update(1.25);
+  assert.equal(state.zombies[0].hp, 2.75);
+  battle.update(17);
+  assert.deepEqual(state.zombies, []);
+  assert.equal(state.ammoSpent, 0);
+  assert.equal(state.shots, 0);
 });
 
 test('multiple shooters reserve in-flight damage instead of overshooting the first enemy', () => {
@@ -390,14 +368,24 @@ test('pause freezes all timers and blocks resource, planting, shovel and reward 
   assert.ok(battle.state.elapsed > paused.elapsed);
 });
 
-test('one rescue clears only already-entered enemies on its road; the next breach loses', () => {
+test('a rescue travels its lane, hits in order, and is consumed by the first breach', () => {
   const battle = fundedBattle();
   const schedule = structuredClone(battle.state.spawnSchedule);
-  battle.state.zombies = [zombie('breach', 0, -0.499), zombie('same-road', 0, 5), zombie('other-road', 1, 5)];
+  battle.state.zombies = [zombie('breach', 0, -0.499), zombie('middle', 0, 2), zombie('same-road', 0, 5), zombie('other-road', 1, 5)];
   battle.update(0.05);
   assert.equal(battle.state.rescues[0], false);
   assert.deepEqual(battle.state.rescueActivations, [1, 0, 0]);
-  assert.deepEqual(battle.state.zombies.map(enemy => enemy.id), ['other-road']);
+  assert.deepEqual(battle.state.zombies.map(z => z.id), ['middle', 'same-road', 'other-road']);
+  assert.ok(battle.state.carts[0]! < 0);
+  battle.update(.8);
+  assert.ok(battle.state.carts[0]! > 2 && battle.state.carts[0]! < 5);
+  assert.deepEqual(battle.state.zombies.map(z => z.id), ['same-road', 'other-road']);
+  battle.update(.9);
+  assert.deepEqual(battle.state.zombies.map(z => z.id), ['other-road']);
+  battle.state.zombies.push(zombie('late', 0));
+  battle.update(.2);
+  assert.equal(battle.state.carts[0], null);
+  assert.deepEqual(battle.state.zombies.map(z => z.id), ['other-road', 'late']);
   assert.equal(battle.state.phase, 'playing');
   assert.deepEqual(battle.state.spawnSchedule, schedule);
   battle.state.zombies.push(zombie('second-breach', 0, -0.499));
@@ -411,10 +399,13 @@ test('empty intervals do not win early; last scheduled enemy cleared by rescue w
   battle.update(29);
   assert.equal(battle.state.phase, 'playing');
   battle.update(91);
+  assert.equal(battle.state.phase, 'playing');
+  assert.ok(battle.state.carts[0] !== null || battle.state.carts[1] !== null || battle.state.carts[2] !== null);
+  battle.update(2);
   assert.equal(battle.state.phase, 'won');
   assert.equal(battle.state.spawned, 1);
   assert.equal(battle.state.zombies.length, 0);
-  assert.ok(Math.abs(battle.state.elapsed - 119.95) < 0.06, 'An unblocked enemy takes about 90 seconds after entry');
+  assert.ok(Math.abs(battle.state.elapsed - 121.75) < 0.11, 'The last rescue must leave the board before settling');
   const finished = structuredClone(battle.state);
   battle.update(1000);
   battle.start();
@@ -491,4 +482,123 @@ test('malformed configuration and commands fail without corrupting state', () =>
   for (const kind of ['__proto__', 'constructor', 'toString', 'missing']) assert.equal(battle.plant(kind as PlantKind, 0, 1), false);
   for (const id of [null, undefined, 1, {}, '', '  ']) assert.equal(battle.grantAmmo(id as string), false);
   assert.deepEqual(battle.state, before);
+});
+
+test('auto collects sunlight, selects the visible threat, and unlocks the first question without a click', () => {
+  const battle = new Battle({ ...options, auto: true, lesson: true });
+  const { state } = battle;
+  assert.equal(battle.selectRow(1), false);
+  battle.start();
+  battle.update(6);
+  assert.equal(state.sun, 75);
+  assert.equal(state.suns.length, 0);
+  assert.equal(battle.questionDue, false);
+  const threatened = state.nextWarning!.row;
+  battle.update(1);
+  assert.equal(state.sun, 0);
+  assert.equal(state.plants[0].kind, 'shooter');
+  assert.equal(state.plants[0].row, threatened);
+  battle.update(2);
+  assert.equal(battle.questionDue, true);
+  assert.equal(state.flagRow, null);
+  for (const row of [-1, 3, .5, NaN]) assert.equal(battle.selectRow(row), false);
+  battle.selectRow(1);
+  battle.beginQuestion();
+  assert.equal(battle.selectRow(2), false);
+  battle.finishPrompt();
+  battle.update(120);
+  assert.equal(state.flagRow, 1);
+  battle.endQuestion();
+  battle.update(3.5);
+  assert.ok(state.plants.some(p => p.row === 1 && p.kind === 'sunflower'));
+  assert.equal(battle.selectRow(2), true);
+  assert.equal(state.flagRow, 2);
+});
+
+test('the last 100 sun and saved burst cover an empty threatened road before strengthening the flag', () => {
+  const battle = new Battle({ ...options, rows: 5, auto: true });
+  const { state } = battle;
+  battle.start();
+  battle.selectRow(1);
+  battle.update(14.5);
+  assert.deepEqual(state.plants.map(p => p.row), [1]);
+  assert.ok(battle.grantAmmo('saved'));
+  state.sun = 100;
+  state.zombies.push(zombie('emergency', 3, 3), zombie('flagged', 1, 5));
+  battle.update(.05);
+  assert.deepEqual(state.plants.map(p => p.row), [1, 3]);
+  assert.equal(state.sun, 0);
+  assert.equal(state.flagRow, 1);
+  assert.equal(state.ammo, 0);
+  assert.deepEqual(state.projectiles.filter(p => p.boosted).map(p => p.row), [3, 3, 3]);
+  assert.equal(state.projectiles.find(p => !p.boosted)?.row, 1);
+  battle.update(7.5);
+  state.sun = 100;
+  battle.update(.05);
+  assert.equal(state.plants.at(-1)!.row, 1);
+  assert.equal(state.plants.at(-1)!.kind, 'shooter');
+});
+
+test('a full flagged row leaves the flag in place while another row can still be planted', () => {
+  const battle = new Battle({ ...options, auto: true, wallUnlocked: true });
+  const { state } = battle;
+  battle.start();
+  battle.selectRow(0);
+  state.sun = 2000;
+  battle.update(23);
+  assert.equal(state.flagRow, 0);
+  assert.equal(state.plants.filter(p => p.row === 0).length, 5);
+  assert.ok(state.plants.some(p => p.row !== 0));
+  assert.ok(state.plants.some(p => p.kind === 'wall' && p.row === 0));
+});
+
+test('lesson closing lets a moving cart finish, does not spawn the next arrival, and cannot start a new question', () => {
+  const battle = new Battle({ ...options, lesson: true });
+  const { state } = battle;
+  battle.start();
+  state.sun = 100;
+  battle.plant('shooter', 1, 1);
+  battle.update(10.5);
+  state.zombies.push(zombie('breach', 0, -.499), zombie('survivor', 0, 5), zombie('other', 2, 5));
+  battle.update(.05);
+  assert.equal(battle.questionDue, false);
+  const x = state.carts[0];
+  battle.beginQuestion();
+  battle.finishPrompt();
+  battle.update(40);
+  assert.equal(state.carts[0], x);
+  battle.endQuestion();
+  battle.finishLesson();
+  battle.update(.6);
+  assert.equal(state.phase, 'playing');
+  assert.equal(state.spawned, 0);
+  assert.equal(battle.canAsk, false);
+  assert.equal(battle.selectRow(2), false);
+  battle.update(2);
+  assert.equal(state.phase, 'won');
+  assert.equal(state.spawned, 0);
+  assert.deepEqual(state.zombies.map(z => z.id), ['other']);
+  assert.deepEqual(state.carts, [null, null, null]);
+});
+
+test('the final reward resolves a visible burst but never waits for a future target', () => {
+  for (const target of [false, true]) {
+    const battle = new Battle({ ...options, lesson: true, auto: true });
+    battle.start();
+    battle.update(9);
+    const row = battle.state.plants[0].row;
+    if (target) battle.state.zombies.push(zombie('last', row));
+    battle.beginQuestion();
+    battle.finishPrompt();
+    battle.grantAmmo('last');
+    battle.endQuestion();
+    battle.finishLesson();
+    battle.update(.05);
+    assert.equal(battle.state.phase, target ? 'playing' : 'won');
+    assert.equal(battle.state.ammoSpent, Number(target));
+    battle.update(2);
+    assert.equal(battle.state.phase, 'won');
+    assert.equal(battle.state.spawned, 0);
+    assert.equal(battle.state.zombies.length, 0);
+  }
 });
