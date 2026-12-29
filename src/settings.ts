@@ -65,7 +65,7 @@ export async function prepareOffline(button: HTMLButtonElement) {
       }).finally(() => channel.port1.close());
     }
     if (!reg.active && !reg.waiting) throw Error();
-    status.textContent = reg.waiting ? '更新就绪，关闭所有游戏标签页再打开即可使用。' : '动物已准备好，可以断网游玩。';
+    status.textContent = reg.waiting ? '更新就绪，关闭所有游戏标签页再打开即可使用。' : '前两关已准备好，可以断网游玩。';
   } catch {
     status.textContent = '准备失败，请联网重试。原有离线包和存档保留。';
   } finally { button.disabled = false; }

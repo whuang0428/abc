@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import {
   freshProgress, markSeen, recordFirstChoice, recordLessonWord, recordAssistedCompletion, completeLevel,
   loadProgress, saveProgress, validProgress, STORAGE_KEY, LEGACY_STORAGE_KEY,
-  growthStage, studySummary, localDay,
+  growthStage, studySummary, localDay, levelsFor,
 } from '../src/progress.ts';
-import { QuestionDeck, eligibleReviewWords, selectReviewWords } from '../src/questions.ts';
-import { WORDS, LEVELS, LESSON_SIZE, THEMES } from '../src/content.ts';
+import { QuestionDeck, eligibleReviewWords, selectLessonWords, selectReviewWords } from '../src/questions.ts';
+import { WORDS, LEVELS, LEGACY_LEVELS, LESSON_SIZE, THEMES } from '../src/content.ts';
 import { existsSync, readFileSync } from 'node:fs';
 
 const ids = new Set(WORDS.map(w => w.id));
@@ -31,7 +31,7 @@ function legacyProgress() {
   };
 }
 
-test('120 unique words form 24 five-word lessons; the original six lessons remain in order', () => {
+test('120 unique words form the opening ten, 22 five-word units and a review finale', () => {
   assert.equal(WORDS.length, 120);
   assert.equal(ids.size, 120);
   assert.equal(Object.keys(THEMES).length, 12);
@@ -42,10 +42,13 @@ test('120 unique words form 24 five-word lessons; the original six lessons remai
     'red', 'blue', 'yellow', 'green', 'pink', 'orange', 'purple', 'brown', 'black', 'white',
   ]);
   assert.deepEqual(LEVELS.flatMap(l => l.wordIds), WORDS.map(w => w.id));
+  assert.deepEqual(LEGACY_LEVELS.flatMap(l => l.wordIds), WORDS.map(w => w.id));
+  assert.ok(LEGACY_LEVELS.every(l => l.wordIds.length === 5));
+  assert.equal(LEVELS[23].title, '综合复习');
   for (const [index, level] of LEVELS.entries()) {
     assert.equal(level.id, index + 1);
-    assert.equal(level.theme, Object.keys(THEMES)[Math.floor(index / 2)]);
-    assert.equal(level.wordIds.length, 5);
+    assert.equal(level.theme, Object.keys(THEMES)[Math.min(11, Math.floor((index + 1) / 2))]);
+    assert.equal(level.wordIds.length, index === 0 ? 10 : index === 23 ? 0 : 5);
     assert.ok(level.wordIds.every(id => WORDS.find(w => w.id === id)?.theme === level.theme));
     assert.equal(level.rows, index === 0 ? 3 : 5);
     assert.equal(level.totalZombies, [8, 10, 11, 12, 13, 14][Math.min(index, 5)]);
@@ -170,11 +173,11 @@ test('partial teaching excludes unanswerable old themes and invalid decks fail b
   }
 });
 
-test('all 24 decks preserve two-word spacing across lesson boundaries and shuffled repeats', () => {
+test('all 24 original five-word decks preserve two-word spacing across lesson boundaries and shuffled repeats', () => {
   const p = freshProgress();
   let state = 123;
   const random = () => { state = (1664525 * state + 1013904223) >>> 0; return state / 2 ** 32; };
-  for (const level of LEVELS) {
+  for (const level of LEGACY_LEVELS) {
     const current = WORDS.filter(w => level.wordIds.includes(w.id));
     p.seen.push(...current.map(w => w.id));
     const deck = new QuestionDeck(current, WORDS, p, random);
@@ -238,7 +241,7 @@ test('ten distinct submissions clear each lesson across reloads, even with every
   recordLessonWord(p, 2, 'cow');
   assert.equal(p.pendingLesson, undefined);
   for (const lesson of LEVELS) {
-    const targets = [...lesson.wordIds, ...LEVELS[lesson.id === 1 ? 1 : lesson.id - 2].wordIds];
+    const targets = selectLessonWords(lesson, WORDS, p).map(w => w.id);
     for (const id of targets) markSeen(p, id);
     assert.equal(targets.length, LESSON_SIZE);
     for (const [index, id] of targets.entries()) {
@@ -264,8 +267,8 @@ test('ten distinct submissions clear each lesson across reloads, even with every
 test('a saved target list survives caller changes, old level replays and a different review selection', () => {
   const p = freshProgress();
   p.completed = [1, 2];
-  p.seen = WORDS.slice(0, 15).map(w => w.id);
-  const targets = [...LEVELS[2].wordIds, ...LEVELS[0].wordIds];
+  p.seen = WORDS.slice(0, 20).map(w => w.id);
+  const targets = [...LEVELS[2].wordIds, ...LEVELS[0].wordIds.slice(0, 5)];
   const original = [...targets];
   recordFirstChoice(p, 'cat', false);
   recordLessonWord(p, 3, 'cat', targets);
@@ -281,24 +284,24 @@ test('a saved target list survives caller changes, old level replays and a diffe
 
 test('invalid campaign snapshots cannot start a lesson or pass storage validation', () => {
   const p = freshProgress();
-  p.seen = WORDS.slice(0, 16).map(w => w.id);
+  p.seen = WORDS.slice(0, 20).map(w => w.id);
   recordFirstChoice(p, 'cat', true);
   function reject(level: number, targets: string[]) {
     recordLessonWord(p, level, 'cat', targets);
     assert.equal(p.pendingLesson, undefined);
     assert.equal(validProgress({ ...p, pendingLesson: { level, words: ['cat'], targets } }, ids), false);
   }
-  reject(1, [...LEVELS[0].wordIds, ...LEVELS[2].wordIds]);
+  reject(1, [...p.seen.slice(0, 5), ...LEVELS[2].wordIds]);
   p.completed = [1];
   reject(2, ['cat', ...p.seen.slice(5, 14)]);
   p.completed = [1, 2];
-  const valid = [...LEVELS[2].wordIds, ...LEVELS[0].wordIds];
+  const valid = [...LEVELS[2].wordIds, ...p.seen.slice(0, 5)];
   reject(3, valid.slice(0, 9));
   reject(3, [...valid, 'cow']);
   reject(3, [...valid.slice(0, 9), 'cat']);
-  reject(3, [...LEVELS[0].wordIds, ...LEVELS[1].wordIds]);
+  reject(3, LEVELS[0].wordIds);
   reject(3, [...valid.slice(0, 9), 'mystery']);
-  reject(3, [...valid.slice(0, 9), 'lemon']);
+  reject(3, [...valid.slice(0, 9), 'pink']);
   markSeen(p, 'red');
   reject(3, [...valid.slice(0, 9), 'red']);
   markSeen(p, 'green'); markSeen(p, 'blue');
@@ -309,16 +312,44 @@ test('invalid campaign snapshots cannot start a lesson or pass storage validatio
 
 test('invalid pending lessons cannot fabricate progress or overwrite the saved record', () => {
   const p = freshProgress();
-  for (const id of [...LEVELS[0].wordIds, 'cow']) recordFirstChoice(p, id, true);
+  for (const id of [...LEGACY_LEVELS[0].wordIds, 'cow']) recordFirstChoice(p, id, true);
   assert.ok(validProgress(p, ids));
   for (const pendingLesson of [null, {}, { level: 2, words: ['cow'] },
-    ...[[], 'cat', ['cat', 'cat'], ['cow'], ['unknown'], LEVELS[0].wordIds].map(words => ({ level: 1, words }))]) {
+    ...[[], 'cat', ['cat', 'cat'], ['cow'], ['unknown'], LEGACY_LEVELS[0].wordIds].map(words => ({ level: 1, words }))]) {
     const raw = JSON.stringify({ ...p, pendingLesson });
     const storage = memoryStorage([[STORAGE_KEY, raw]]);
     assert.equal(loadProgress(storage, ids).status, 'corrupt');
     assert.equal(storage.writes(), 0);
   }
   assert.equal(validProgress({ ...freshProgress(), seen: ['cat'], pendingLesson: { level: 1, words: ['cat'] } }, ids), false);
+});
+
+test('playing the last unseen animal in the old second lesson never changes its targets mid-answer', () => {
+  const p = freshProgress();
+  delete p.mixedLessons;
+  p.completed = [1];
+  LEVELS[0].wordIds.slice(0, 9).forEach(id => recordFirstChoice(p, id, true));
+  const targets = selectLessonWords(levelsFor(p)[1], WORDS, p).map(w => w.id);
+  recordFirstChoice(p, 'panda', false);
+  recordLessonWord(p, 2, 'panda', targets);
+  assert.deepEqual(p.pendingLesson, { level: 2, words: ['panda'], targets });
+  assert.equal(levelsFor(p), LEGACY_LEVELS);
+  assert.ok(validProgress(p, ids));
+});
+
+test('the finale selects one word per theme, keeps mistakes and rejects a single-theme snapshot', () => {
+  const p = freshProgress();
+  p.completed = LEVELS.slice(0, 23).map(l => l.id);
+  p.seen = [...ids];
+  recordFirstChoice(p, 'swim', false);
+  const targets = selectLessonWords(LEVELS[23], WORDS, p);
+  assert.equal(targets.length, 10);
+  assert.equal(new Set(targets.map(w => w.theme)).size, 10);
+  assert.equal(targets[0].id, 'swim');
+  recordFirstChoice(p, 'cat', true);
+  recordLessonWord(p, 24, 'cat', LEVELS[0].wordIds);
+  assert.equal(p.pendingLesson, undefined);
+  assert.equal(validProgress({ ...p, mixedLessons: 'no' }, ids), false);
 });
 
 test('valid legacy saves migrate once while retaining v1 bytes and all historical counters', () => {

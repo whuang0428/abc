@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { BATTLE_ART, gardenFile } from '../src/assets.ts';
 import { PHRASES } from '../src/phrases.ts';
 import * as lessons from '../src/lessons.ts';
-import { LESSON_SIZE, LEVELS, THEMES, WORDS } from '../src/content.ts';
+import { LEGACY_LEVELS, LESSON_SIZE, LEVELS, THEMES, WORDS } from '../src/content.ts';
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -74,12 +74,14 @@ for (const path of cssFiles) {
 for (const name of ['garden', 'zombie-poses', 'shooter-poses', ...Object.keys(THEMES)]) {
   assert.ok(cssAssets.has(resolve(root, gardenFile(name))), `Missing garden CSS reference: ${name}`);
 }
-// A lesson always contains its five fixed words. Include the most expensive
-// possible review companions, and bound standalone review battles separately.
+// Cover both course orders, optional practice and the ten-theme finale.
 const wordBytes = w => size(w.image) + size(w.audio);
 const sum = values => values.reduce((a, b) => a + b, 0);
 const largest = (pool, count) => sum(pool.map(wordBytes).sort((a, b) => b - a).slice(0, count));
-const wordBudget = Math.max(largest(WORDS, 8), ...LEVELS.map(level => {
+const perTheme = Object.keys(THEMES).map(theme => largest(WORDS.filter(w => w.theme === theme), 1));
+const finale = sum(perTheme.sort((a, b) => b - a).slice(0, LESSON_SIZE));
+const wordBudget = Math.max(largest(WORDS, 8), finale, ...[...LEVELS, ...LEGACY_LEVELS].map(level => {
+  if (!level.wordIds.length) return finale;
   const core = w => level.wordIds.includes(w.id);
   return sum(WORDS.filter(core).map(wordBytes))
     + largest(WORDS.filter(w => !core(w)), LESSON_SIZE - level.wordIds.length);

@@ -7,7 +7,7 @@ import './family.css';
 import { profileStorage } from './family.ts';
 import { chooseBackup, download, prepareOffline, template } from './settings.ts';
 import { PHRASES, PhraseDeck } from './phrases.ts';
-import { WORDS, LEVELS, LESSON_SIZE, THEMES, adventure } from './content.ts';
+import { WORDS, LEVELS, LESSON_SIZE, OFFLINE_WORDS, THEMES, adventure } from './content.ts';
 import type { Word, Level } from './content.ts';
 import type { Battle } from './battle.ts';
 import { AudioBus } from './audio.ts';
@@ -15,7 +15,7 @@ import type { BattleRenderer } from './renderer.ts';
 import { BATTLE_ART, gardenFile, preloadImages } from './assets.ts';
 import { QuestionDeck, selectLessonWords, selectReviewWords, eligibleReviewWords, selectDailyWords, selectErrorWords } from './questions.ts';
 import type { Question } from './questions.ts';
-import { freshProgress, loadProgress, saveProgress, markSeen, recordFirstChoice, recordLessonWord, growthStage, studySummary, trendSummary, beginChoice, markExposure, firstChoiceSummary } from './progress.ts';
+import { freshProgress, levelsFor, lessonTargets, loadProgress, saveProgress, markSeen, recordFirstChoice, recordLessonWord, growthStage, studySummary, trendSummary, beginChoice, markExposure, firstChoiceSummary } from './progress.ts';
 import type { Progress, PracticeMode } from './progress.ts';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
@@ -30,8 +30,8 @@ const selection = 'word-garden:slot';
 let slot: 1 | 2 = 1;
 let storage: ReturnType<typeof profileStorage>;
 let restore: (() => boolean) | undefined;
-let animals = !navigator.onLine;
-const available = () => animals ? WORDS.slice(0, 10) : WORDS;
+let offline = !navigator.onLine;
+const available = () => offline ? OFFLINE_WORDS : WORDS;
 
 function readProfile(): void {
   try {
@@ -107,7 +107,7 @@ const themeNames = THEMES;
 // Pin scenery to the lesson, even while an old word is being reviewed.
 // CSS paints optional ornaments over the base garden, without blocking play.
 function scenery(): string {
-  return `data-garden="${reviewMode ? 'base' : currentLevel.theme}"`;
+  return `data-garden="${reviewMode || !currentLevel.wordIds.length ? 'base' : currentLevel.theme}"`;
 }
 
 function persist(): void {
@@ -204,8 +204,10 @@ function lightLeaves(): string {
 }
 
 function chapterMap(next?: Level): string {
-  return (animals ? chapters.slice(0, 1) : chapters).map((theme, index) => {
-    const levels = LEVELS.slice(2 * index, 2 * index + 2);
+  const course = levelsFor(progress);
+  return chapters.map((theme, index) => {
+    const levels = course.filter(l => l.theme === theme && (!offline || l.id <= 2));
+    if (!levels.length) return '';
     const gold = progress.leaves?.includes(index + 1);
     return `<article class="chapter ${next?.theme === theme ? 'current' : ''}">
       <h3>${image(theme)}<span>第 ${index + 1} 章<b>${THEMES[levels[0].theme]}</b></span>
@@ -221,14 +223,14 @@ function chapterMap(next?: Level): string {
 
 function home(): void {
   leave(); view = 'home';
-  const next = LEVELS.find(l => !progress.completed.includes(l.id));
-  const animalDone = animals && progress.completed.includes(2);
+  const next = levelsFor(progress).find(l => !progress.completed.includes(l.id));
+  const offlineDone = offline && progress.completed.includes(2);
   const practiceSize = Math.min(5, eligibleReviewWords(available(), progress).length);
   const pending = progress.pendingLesson;
-  const goal = pending ? (pending.targets ?? LEVELS[pending.level - 1].wordIds).length : LESSON_SIZE;
-  const destination = pending && !animalDone
+  const goal = pending ? lessonTargets(pending).length : LESSON_SIZE;
+  const destination = pending && !offlineDone
     ? `<button class="button primary large" data-action="level" data-id="${pending.level}">第 ${pending.level} 关 · 已练 ${pending.words.length}/${goal}，继续练 ${goal - pending.words.length} 个词</button>`
-    : animalDone ? '<button class="button primary large" data-action="level" data-id="1">再玩动物伙伴</button>' : next ? `<button class="button primary large" data-action="level" data-id="${next.id}">${image('seed')} ${progress.completed.length ? '继续冒险 · 第 ' + next.id + ' 关' : '开始守护'}</button>`
+    : offlineDone ? '<button class="button primary large" data-action="level" data-id="1">再玩动物伙伴</button>' : next ? `<button class="button primary large" data-action="level" data-id="${next.id}">${image('seed')} ${progress.completed.length ? '继续冒险 · 第 ' + next.id + ' 关' : '开始守护'}</button>`
     : `<button class="button primary large" data-action="recap">${image('trophy')}花园回顾</button>`;
   const practice = practiceSize ? `<section class="practice-picker" aria-label="轻松练">
       ${image('seed')}<div><h2>轻松练 · ${practiceSize} 词</h2><p>先听一听，看看还记得吗？</p></div>
@@ -237,7 +239,7 @@ function home(): void {
       <button class="button" data-action="practice">综合练习</button>
     </section>` : '';
   app.innerHTML = `<div class="site-wrap journey cover">${header()}<main class="home-main">
-    ${animals ? template('offline-note', {}) : ''}<section class="hero">
+    ${offline ? template('offline-note', {}) : ''}<section class="hero">
       <div class="hero-copy">
         <span class="eyebrow">森林守护战</span>
         <h1>单词花园</h1>
@@ -255,11 +257,12 @@ function home(): void {
 }
 
 async function openLevel(id: number, review = false, slow = false, mode: typeof runMode = 'full'): Promise<void> {
-  if (animals && id > 2) return home();
-  if (!LEVELS.some(level => level.id === id)) return;
+  if (offline && id > 2) return home();
+  const level = levelsFor(progress).find(l => l.id === id);
+  if (!level) return;
   if (!review && id > 1 && !progress.completed.includes(id - 1) && !progress.completed.includes(id)) return;
   leave();
-  currentLevel = LEVELS.find(l => l.id === id) ?? LEVELS[0];
+  currentLevel = level;
   reviewMode = review; slowMode = slow; runMode = mode;
   practiceMode = 'mixed';
   session = newSession();
@@ -271,12 +274,16 @@ async function openLevel(id: number, review = false, slow = false, mode: typeof 
   }
   const pending = progress.pendingLesson;
   if (mode === 'full' && pending?.level === id) {
-    lessonWords = (pending.targets ?? currentLevel.wordIds).map(key => byId.get(key)!);
+    lessonWords = lessonTargets(pending).map(key => byId.get(key)!);
     currentWords = lessonWords.filter(word => !pending.words.includes(word.id));
     return startPractice('mixed', 'lesson');
   }
   lessonWords = selectLessonWords(currentLevel, available(), progress);
-  // Introduce the whole first chapter. Later, only preview the unit and any unseen words.
+  if (lessonWords.length !== LESSON_SIZE) {
+    home(); toast('可复习的主题还不够，先回到前面的关卡练一练吧'); return;
+  }
+  if (!currentLevel.wordIds.length) return prepareBattle();
+  // Only the first lesson introduces all ten words.
   currentWords = lessonWords.filter(w => id === 1 || currentLevel.wordIds.includes(w.id) || !progress.seen.includes(w.id));
   view = 'learn'; renderLearn();
 }
@@ -292,7 +299,7 @@ function renderLearn(): void {
   expose([word.id]);
   learnReady = false;
   const currentToken = ++token;
-  app.innerHTML = `<div class="site-wrap journey" ${scenery()}>${header(true)}<main class="learn-main"><div class="learn-heading"><span class="eyebrow">${currentLevel.title}</span><h1>${currentLevel.id === 2 && lessonWords.every(w => progress.seen.includes(w.id)) ? '复习动物单词' : '认识本关单词'}</h1><p>${currentWords.length === LESSON_SIZE ? '学习时没有僵尸，可以慢慢听' : `本关 ${currentWords.length} 个词，再穿插 ${LESSON_SIZE - currentWords.length} 个复习词`}</p></div><div class="learn-card theme-${word.theme}"><div class="learn-picture">${wordImage(word, '', word.chinese)}<span class="word-number">${String(learnIndex + 1).padStart(2, '0')} / ${String(currentWords.length).padStart(2, '0')}</span></div><div class="learn-copy"><span class="eyebrow">${themeNames[word.theme]}</span><h2>${word.english}</h2><p class="ipa">${word.ipa}</p><p class="translation">${word.chinese}</p><button class="button listen" data-action="learn-audio">${soundIcon} 再听一遍</button><span class="audio-status" id="learn-status">正在准备声音…</span></div></div><div class="learn-navigation">
+  app.innerHTML = `<div class="site-wrap journey" ${scenery()}>${header(true)}<main class="learn-main"><div class="learn-heading"><span class="eyebrow">${currentLevel.title}</span><h1>${progress.completed.includes(currentLevel.id) ? '再听一遍本关单词' : '认识本关单词'}</h1><p>${currentWords.length === LESSON_SIZE ? '学习时没有僵尸，可以慢慢听' : `${currentWords.length} 个${progress.completed.includes(currentLevel.id) ? '重点词' : '新词'}，穿插 ${LESSON_SIZE - currentWords.length} 个复习词`}</p></div><div class="learn-card theme-${word.theme}"><div class="learn-picture">${wordImage(word, '', word.chinese)}<span class="word-number">${String(learnIndex + 1).padStart(2, '0')} / ${String(currentWords.length).padStart(2, '0')}</span></div><div class="learn-copy"><span class="eyebrow">${themeNames[word.theme]}</span><h2>${word.english}</h2><p class="ipa">${word.ipa}</p><p class="translation">${word.chinese}</p><button class="button listen" data-action="learn-audio">${soundIcon} 再听一遍</button><span class="audio-status" id="learn-status">正在准备声音…</span></div></div><div class="learn-navigation">
     ${learnIndex === currentWords.length - 1 ? speedChoices() : `<div class="learning-dots">${currentWords.map((_, i) => `<span class="${i === learnIndex ? 'current' : i < learnIndex ? 'done' : ''}"></span>`).join('')}</div>`}
     <button class="button primary" data-action="learn-next" disabled id="learn-next">${learnIndex === currentWords.length - 1 ? '去守护花园' : '认识下一个'}</button></div></main>${footer()}</div>`;
   void Promise.all([preloadImages([picture(word)]), audio.say(word)]).then(([, completed]) => {
@@ -310,9 +317,9 @@ function renderLearn(): void {
 }
 
 function outsidePack(words: Word[]) {
-  if (animals && words.some(w => w.theme !== 'animals')) {
+  if (offline && words.some(w => !OFFLINE_WORDS.includes(w))) {
     home();
-    toast('离线时可以玩动物花园');
+    toast('离线时可以玩前两关');
     return true;
   }
   return false;
@@ -401,7 +408,7 @@ function renderBattle(): void {
       </div>
       <div class="board-bottom"><span id="battle-event" role="status">阳光自动收集 · 每路一次救援</span><span>答对就能强化连射</span></div>
     </section></div>
-    <section class="question-panel" id="question-panel"><div class="ready-illustration">${image('seed')}</div><div class="ready-copy"><h2>选一选来客的速度</h2><p>${trendSummary(progress).slow ? '想多点时间？试试「慢一点」。' : '选「慢一点」，来客走得慢些。'}</p></div>${speedChoices()}<button class="button primary large" data-action="begin">开始守护</button></section><div id="overlay-root"></div><div class="rotate-notice" id="rotate-notice">${image('seed')}<h2>把平板横过来</h2><p>横屏才能看见完整花园。游戏已暂停。</p><button class="button" data-action="portrait-exit">返回花园</button></div><p id="save-warning" class="save-warning" role="status">${saveMessage()}</p></main>`;
+    <section class="question-panel" id="question-panel"><div class="ready-illustration">${image('seed')}</div><div class="ready-copy"><h2>${currentLevel.wordIds.length ? '选一选来客的速度' : '10 个主题各复习 1 个词'}</h2><p>${trendSummary(progress).slow ? '想多点时间？试试「慢一点」。' : '选「慢一点」，来客走得慢些。'}</p></div>${speedChoices()}<button class="button primary large" data-action="begin">开始守护</button></section><div id="overlay-root"></div><div class="rotate-notice" id="rotate-notice">${image('seed')}<h2>把平板横过来</h2><p>横屏才能看见完整花园。游戏已暂停。</p><button class="button" data-action="portrait-exit">返回花园</button></div><p id="save-warning" class="save-warning" role="status">${saveMessage()}</p></main>`;
   renderer = new defense.BattleRenderer(document, image);
   showLessonCount(); drawBattle(); checkOrientation();
 }
@@ -763,7 +770,7 @@ function finish(): void {
   const missed = currentWords.filter(w => !session.words.has(w.id)).length;
   const complete = lesson ? !missed : state?.phase === 'won' && state.openingRow === undefined;
   const rescues = state?.rescues.filter(available => !available).length;
-  const next = lesson && complete && currentLevel.id < (animals ? 2 : LEVELS.length);
+  const next = lesson && complete && currentLevel.id < (offline ? 2 : LEVELS.length);
   const title = lesson ? complete ? `本关 ${lessonWords.length} 个词都练完啦！` : '还差 ' + missed + ' 个词就过关'
     : !complete ? '下次再来守护吧' : runMode === 'special' ? '第 3 路挑战成功！' : '花园守住啦！';
   const advice = lesson && missed ? '补练剩下的单词就好，不用重新守护。'
@@ -779,7 +786,7 @@ function finish(): void {
     ${session.unlocked && currentLevel.id === 2 ? `<div class="unlock-card">${image('wall')}<div><span>新的植物伙伴</span><h3>坚果守卫已加入花园</h3><p>站在前面保护射手，让你多一点思考时间。</p></div></div>` : ''}
     ${!lesson ? `<p>本组练到 ${currentWords.length - missed} / ${currentWords.length} 词</p>` : ''}
     <div class="result-actions">
-      ${complete && lesson && !next && !animals ? '<button class="button yellow" data-action="recap">花园回顾</button>' : ''}
+      ${complete && lesson && !next && !offline ? '<button class="button yellow" data-action="recap">花园回顾</button>' : ''}
       ${runMode !== 'full' ? `<button class="button" data-action="level" data-id="${currentLevel.id}">挑战完整关卡</button>` : ''}
       ${missed ? `<button class="button primary" data-action="practice-level">补练剩余 ${lesson ? missed : Math.max(3, missed)} 个词</button>` : ''}
       ${next ? `<button class="button primary" data-action="level" data-id="${currentLevel.id + 1}">进入下一关</button>`
@@ -818,8 +825,8 @@ function growth(id: string): string {
 
 function collection(): void {
   leave(); view = 'collection';
-  const words = available().filter(w => animals || collectionTheme === 'all' || w.theme === collectionTheme);
-  app.innerHTML = `<div class="site-wrap">${header(true)}<main class="library-main"><div class="section-heading"><div><span class="eyebrow">MY LITTLE WORD COLLECTION</span><h1>我的单词图鉴</h1><p>点单词听读音。隔天第一次选对，单词会开花，再有一天选对就能结果。</p></div><div class="collection-total"><strong>${progress.seen.length}</strong><span>/ ${WORDS.length} 个词</span></div></div><div class="filter-tabs">${[['all', animals ? '动物 · 离线' : '全部单词'], ...Object.entries(THEMES)].slice(0, animals ? 1 : undefined).map(([id, label]) => `<button class="${collectionTheme === id ? 'active' : ''}" data-action="filter" data-id="${id}">${label}</button>`).join('')}</div><div class="dictionary-grid">${words.map(w => { const seen = progress.seen.includes(w.id); return `<button class="dictionary-card theme-${w.theme} ${seen ? '' : 'undiscovered'}" data-action="word-audio" data-id="${w.id}" ${seen ? '' : 'disabled'}>${seen ? wordImage(w) : '<span class="unknown-word">?</span>'}<h2>${seen ? w.english : '等待发现'}</h2><span class="ipa">${seen ? w.ipa : '···'}</span><p>${seen ? w.chinese : '去花园认识新词吧'}</p>${seen ? growth(w.id) : '<span class="word-status">未遇见</span>'}</button>`; }).join('')}</div></main>${footer()}</div>`;
+  const words = available().filter(w => offline || collectionTheme === 'all' || w.theme === collectionTheme);
+  app.innerHTML = `<div class="site-wrap">${header(true)}<main class="library-main"><div class="section-heading"><div><span class="eyebrow">MY LITTLE WORD COLLECTION</span><h1>我的单词图鉴</h1><p>点单词听读音。隔天第一次选对，单词会开花，再有一天选对就能结果。</p></div><div class="collection-total"><strong>${progress.seen.length}</strong><span>/ ${WORDS.length} 个词</span></div></div><div class="filter-tabs">${[['all', offline ? '离线单词' : '全部单词'], ...Object.entries(THEMES)].slice(0, offline ? 1 : undefined).map(([id, label]) => `<button class="${collectionTheme === id ? 'active' : ''}" data-action="filter" data-id="${id}">${label}</button>`).join('')}</div><div class="dictionary-grid">${words.map(w => { const seen = progress.seen.includes(w.id); return `<button class="dictionary-card theme-${w.theme} ${seen ? '' : 'undiscovered'}" data-action="word-audio" data-id="${w.id}" ${seen ? '' : 'disabled'}>${seen ? wordImage(w) : '<span class="unknown-word">?</span>'}<h2>${seen ? w.english : '等待发现'}</h2><span class="ipa">${seen ? w.ipa : '···'}</span><p>${seen ? w.chinese : '去花园认识新词吧'}</p>${seen ? growth(w.id) : '<span class="word-status">未遇见</span>'}</button>`; }).join('')}</div></main>${footer()}</div>`;
   watchCards();
 }
 
@@ -840,7 +847,7 @@ function parent(): void {
   const total = stats.reduce((sum, s) => sum + s.attempts, 0);
   const correct = stats.reduce((sum, s) => sum + s.firstCorrect, 0);
   const today = studySummary(progress);
-  if (animals) today.confusions = today.confusions.filter(c => [c.target, c.selected].every(id => byId.get(id)?.theme === 'animals'));
+  if (offline) today.confusions = today.confusions.filter(c => [c.target, c.selected].every(id => OFFLINE_WORDS.includes(byId.get(id)!)));
   const scores = firstChoiceSummary(progress);
   const ratio = (s: typeof scores.listen) => s.attempts ? `${s.correct} / ${s.attempts}` : '—';
   const ready = eligibleReviewWords(available(), progress).length >= 3;
@@ -864,7 +871,7 @@ function parent(): void {
       <button class="button" data-action="review" ${ready ? '' : 'disabled'}>复习守护战</button></div></section>
     ${today.confusions.length ? `<section class="confusions"><h2>常混淆的词</h2>
       ${today.confusions.slice(0, 5).map(c => `<div>题目是 ${pair(c.target)} 选成 ${pair(c.selected)} 共 ${c.count} 次</div>`).join('')}</section>` : ''}
-    ${previewPhrases && !animals ? `<section class="review-section"><div><h2>野餐短语 · ${progress.phrases ? '累计答对 ' + ratio(progress.phrases) : '尚未练习'}</h2>
+    ${previewPhrases && !offline ? `<section class="review-section"><div><h2>野餐短语 · ${progress.phrases ? '累计答对 ' + ratio(progress.phrases) : '尚未练习'}</h2>
       <p>6 个场景，独立计分。图义与发音待审校，仅供内部测试。</p></div>
       <button class="button" data-action="phrase">听短语选图</button></section>` : ''}
     <p class="totals">累计见过 ${progress.seen.length} / ${WORDS.length} 词 · ${total ? `答对 ${correct} / ${total} 题（${Math.round(correct / total * 100)}%）` : '还没有作答'} · 有效战斗 ${Math.floor(progress.seconds / 60)} 分 ${Math.floor(progress.seconds % 60)} 秒</p>
@@ -904,9 +911,9 @@ app.addEventListener('click', event => {
     button.setAttribute('aria-pressed', String(progress.suggestions));
     persist();
   }
-  else if (action === 'all') { animals = !navigator.onLine; home(); }
+  else if (action === 'all') { offline = !navigator.onLine; home(); }
   else if (view === 'family' && ['switch', 'export', 'import', 'restore', 'cancel', 'install', 'animals'].includes(action)) {
-    if (action === 'animals') { animals = true; home(); }
+    if (action === 'animals') { offline = true; home(); }
     else if (action === 'install') {
       if (import.meta.env.MODE === 'development') toast('请在构建预览中准备离线包');
       else void prepareOffline(button as HTMLButtonElement);
@@ -1049,7 +1056,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('pagehide', () => { exposeVisible(); persist(); });
 window.addEventListener('resize', checkOrientation);
 function networkChanged(): void {
-  animals = !navigator.onLine;
+  offline = !navigator.onLine;
   if (storageStatus === 'conflict') return;
   if (view === 'home') home();
   if (view === 'collection') collection();

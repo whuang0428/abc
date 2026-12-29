@@ -26,15 +26,23 @@ function reviewPool(words: Word[], progress: Progress, limit: number, now: numbe
   return [...ranked.slice(0, limit - 1), rest.reduce((a, b) => oldest(a, b) <= 0 ? a : b)];
 }
 
-/** Start with the current unit. The opening chapter also works entirely offline. */
+/** The finale takes the highest-priority word from each of ten different themes. */
 export function selectLessonWords(level: Level, all: Word[], progress: Progress, now = Date.now()): Word[] {
   const core = all.filter(w => level.wordIds.includes(w.id));
-  const rest = (w: Word) => !level.wordIds.includes(w.id);
   const count = LESSON_SIZE - core.length;
-  const review = level.id <= 2 ? [] : reviewPool(eligibleReviewWords(all, progress).filter(rest), progress, count, now);
+  if (!count) return core;
+  const eligible = eligibleReviewWords(all, progress);
+  if (!level.wordIds.length) {
+    const ranked = reviewPool(eligible, progress, eligible.length, now);
+    return ranked.filter((w, i) => ranked.findIndex(other => other.theme === w.theme) === i).slice(0, count);
+  }
+  // A replay of the first two lessons must also fit the offline pack.
+  const pool = all.filter(w => !level.wordIds.includes(w.id) &&
+    (level.id <= 2 ? w.theme === 'animals' : w.theme === level.theme));
+  const previous = eligible.filter(w => !level.wordIds.includes(w.id) && (level.id > 2 || w.theme === 'animals'));
+  const review = reviewPool(previous, progress, count, now);
   // Older profiles may have unlocked levels with a sparse word history.
-  const sameTheme = all.filter(w => w.theme === level.theme && rest(w) && !review.includes(w));
-  return [...core, ...review, ...sameTheme.slice(0, count - review.length)];
+  return [...core, ...review, ...pool.filter(w => !review.includes(w)).slice(0, count - review.length)];
 }
 
 export function selectReviewWords(all: Word[], progress: Progress, limit = 5, now = Date.now()): Word[] {

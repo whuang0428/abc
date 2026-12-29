@@ -135,22 +135,24 @@ test('a damaged selection or cancelled preview leaves the file intact, confirmat
   assert.equal(JSON.parse(h.saved.get(STORAGE_KEY)!).sfx, true);
 });
 
-test('offline menus and battle decks stay inside animals, reconnect keeps both offline answers and online progress', async () => {
+test('offline menus and battle decks stay inside the first 15 words, reconnect keeps both offline answers and online progress', async () => {
   const h = createHarness(undefined, experienced());
   network(h, false);
-  assert.equal(h.document.querySelectorAll('.chapter').length, 1);
+  assert.equal(h.document.querySelectorAll('.chapter').length, 2);
   await h.api.openLevel(3);
   assert.equal(h.api.state().view, 'home');
   h.document.click('collection');
-  const animals = WORDS.filter(w => w.theme === 'animals').map(w => w.id);
-  assert.deepEqual(h.document.querySelectorAll('.dictionary-card').map(c => c.dataset.id), animals);
+  const packed = WORDS.slice(0, 15).map(w => w.id);
+  assert.deepEqual(h.document.querySelectorAll('.dictionary-card').map(c => c.dataset.id), packed);
   h.document.click('parent');
   assert.equal(h.document.actions.has('phrase'), false);
-  assert.deepEqual(h.document.querySelectorAll('.table-word').map(c => c.dataset.id), animals);
+  assert.deepEqual(h.document.querySelectorAll('.table-word').map(c => c.dataset.id), packed);
   h.document.click('home');
   await h.startBattle(2);
-  assert.ok(h.api.state().deck!.targetWords.every(w => w.theme === 'animals'));
-  assert.ok(h.api.audio.prepared.flat().every(id => animals.includes(id)));
+  const targets = h.api.state().deck!.targetWords;
+  assert.equal(targets.filter(w => w.theme === 'animals').length, 5);
+  assert.equal(targets.filter(w => w.theme === 'fruit').length, 5);
+  assert.ok(h.api.audio.prepared.flat().every(id => packed.includes(id)));
   const word = h.api.state().question!.word.id;
   const pending = h.api.answer(word);
   h.api.audio.finish(); await pending;

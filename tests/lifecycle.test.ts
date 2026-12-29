@@ -477,15 +477,15 @@ test('a reserve of unused attacks never blocks the next lesson word or its score
 
 test('later lessons preload five unit words and five review words and render all five roads', async () => {
   const initial = freshProgress(); initial.tutorialDone = true;
-  initial.completed = LEVELS.slice(0, 23).map(level => level.id); initial.seen = WORDS.map(word => word.id);
-  const h = createHarness(undefined, initial); await h.prepareBattle(24);
+  initial.completed = LEVELS.slice(0, 22).map(level => level.id); initial.seen = WORDS.slice(0, 115).map(word => word.id);
+  const h = createHarness(undefined, initial); await h.prepareBattle(23);
   assert.equal(h.api.state().battle!.state.rows, 5);
   assert.equal(h.document.querySelectorAll('.lane-choice').length, 5);
   assert.equal(h.document.querySelectorAll('.rescue').length, 5);
   assert.ok(h.document.ids.get('battle-board')!.attributes.style.includes('--rows:5'));
   assert.equal(h.api.audio.prepared.length, 1);
   assert.equal(h.api.audio.prepared[0].length, 10);
-  assert.ok(LEVELS[23].wordIds.every(id => h.api.audio.prepared[0].includes(id)));
+  assert.ok(LEVELS[22].wordIds.every(id => h.api.audio.prepared[0].includes(id)));
   const expected = WORDS.filter(word => h.api.audio.prepared[0].includes(word.id)).map(word => './' + word.image);
   expected.push(...BATTLE_ART.map(name => './' + gardenFile(name)));
   assert.deepEqual(new Set(h.images.calls.flat()), new Set(expected), 'Only prepared words and shared art block play');

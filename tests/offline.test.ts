@@ -5,7 +5,7 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { gzipSync } from 'node:zlib';
 import { BATTLE_ART, gardenFile } from '../src/assets.ts';
-import { THEMES, WORDS } from '../src/content.ts';
+import { OFFLINE_WORDS, THEMES, WORDS } from '../src/content.ts';
 import { offlineBundle } from '../scripts/offline.mjs';
 
 const scope = 'https://example.test/abc/';
@@ -14,20 +14,26 @@ const read = (file: string) => /\.(js|css|html)$/.test(file)
   ? Buffer.from(file) : readFileSync(new URL('../public/' + file, import.meta.url));
 const digest = (bytes: Uint8Array) => 'sha256-' + createHash('sha256').update(bytes).digest('base64');
 
-test('animal pack covers the UI, battle, growth badges and both animal lessons only', () => {
-  const bundle = offlineBundle(assets, read);
+test('the first two lessons cache ten animals, five fruits, both scenes and each shared asset once', () => {
+  const reads: string[] = [];
+  const bundle = offlineBundle(assets, (path: string) => { reads.push(path); return read(path); });
   assert.deepEqual(offlineBundle([...assets].reverse(), read), bundle);
   const { files } = JSON.parse(bundle.manifest);
+  assert.deepEqual(reads, Object.keys(files));
   const animals = WORDS.filter(w => w.theme === 'animals');
+  const fruits = WORDS.filter(w => w.theme === 'fruit').slice(0, 5);
   assert.equal(animals.length, 10);
+  assert.equal(fruits.length, 5);
+  assert.deepEqual(OFFLINE_WORDS, [...animals, ...fruits]);
+  assert.equal(reads.filter(file => file === 'assets/words/apple.svg').length, 1);
   assert.deepEqual(new Set(Object.keys(files)), new Set([
     'index.html', 'assets/index-A.js', 'assets/defense-B.js', 'assets/index-C.css', 'fonts/NotoSans-LatinIPA.woff2',
-    ...BATTLE_ART.map(gardenFile), 'garden/animals.webp', 'garden/trophy.webp',
-    'assets/seed.svg', 'assets/leaf.svg', 'assets/flower.svg', 'assets/sunflower.svg', 'assets/words/apple.svg',
-    ...animals.flatMap(w => [w.audio, w.image]),
+    ...BATTLE_ART.map(gardenFile), 'garden/animals.webp', 'garden/fruit.webp', 'garden/trophy.webp',
+    'assets/seed.svg', 'assets/leaf.svg', 'assets/flower.svg', 'assets/sunflower.svg',
+    ...OFFLINE_WORDS.flatMap(w => [w.audio, w.image]),
   ]));
   for (const file of Object.keys(files)) assert.equal(files[file], digest(read(file)));
-  for (const theme of Object.keys(THEMES)) assert.equal(gardenFile(theme) in files, theme === 'animals');
+  for (const theme of Object.keys(THEMES)) assert.equal(gardenFile(theme) in files, theme === 'animals' || theme === 'fruit');
   assert.ok(gzipSync(bundle.worker).length < 1_100);
   assert.throws(() => offlineBundle(assets, (file: string) => read(file === 'audio/cat.ogg' ? 'missing' : file)), /ENOENT/);
 });
@@ -112,15 +118,16 @@ test('offline navigation, recording queries, fonts and lazy battle work under a 
   assert.ok(page.claimed());
   page.server.clear();
   for (const path of ['', '?home', 'index.html']) assert.equal(await page.get(path), 'index.html1');
-  for (const path of ['fonts/NotoSans-LatinIPA.woff2', 'assets/defense-B.js', 'audio/cow.ogg?v=commons-20261205']) {
+  for (const path of ['fonts/NotoSans-LatinIPA.woff2', 'assets/defense-B.js', 'garden/fruit.webp',
+    ...OFFLINE_WORDS.flatMap(w => [w.image, w.audio + '?v=commons-20261205'])]) {
     assert.equal(await page.get(path), path.split('?')[0] + '1');
   }
   assert.equal(page.get('/other/'), undefined);
   assert.equal(page.get('index.html', 'POST'), undefined);
-  page.server.set('audio/apple.ogg', 'online');
-  assert.equal(await page.get('audio/apple.ogg'), 'online');
+  page.server.set('audio/mango.ogg', 'online');
+  assert.equal(await page.get('audio/mango.ogg'), 'online');
   page.server.clear();
-  await assert.rejects(page.get('audio/apple.ogg')!, /unavailable/);
+  await assert.rejects(page.get('audio/mango.ogg')!, /unavailable/);
 });
 
 test('invalid or interrupted updates preserve the active pack, retry stages a complete replacement', async () => {
@@ -131,13 +138,14 @@ test('invalid or interrupted updates preserve the active pack, retry stages a co
   await old.install();
   await old.activate();
   const before = [...stores.keys()];
-  for (const path of ['offline.json', 'audio/dog.ogg', 'garden/zombie-poses.webp']) {
+  for (const path of ['offline.json', 'audio/dog.ogg', 'audio/peach.ogg', 'garden/zombie-poses.webp']) {
     const value = next.server.get(path)!;
     if (path === 'garden/zombie-poses.webp') next.server.delete(path);
     else next.server.set(path, value.slice(0, -1) + 'x');
     await assert.rejects(next.install(), /bad digest|unavailable/);
     assert.deepEqual([...stores.keys()], before);
     assert.equal(await old.get('audio/dog.ogg'), 'audio/dog.ogg1');
+    assert.equal(await old.get('audio/peach.ogg'), 'audio/peach.ogg1');
     next.server.set(path, value);
   }
   await next.install();
@@ -151,6 +159,23 @@ test('invalid or interrupted updates preserve the active pack, retry stages a co
   next.server.clear();
   await assert.rejects(next.install(), /unavailable/);
   assert.equal(await next.get('audio/dog.ogg'), 'audio/dog.ogg2');
+});
+
+test('an animal-only cache remains usable until the expanded pack activates', async () => {
+  const legacy = 'word-garden:animals:' + scope + '|old';
+  const stores: Store = new Map([[legacy, new Map([[scope + 'audio/cow.ogg', 'cow']])]]);
+  const next = release(stores, '2');
+  next.server.delete('audio/apple.ogg');
+  await assert.rejects(next.install(), /unavailable/);
+  assert.equal(stores.get(legacy)?.get(scope + 'audio/cow.ogg'), 'cow');
+  next.server.set('audio/apple.ogg', 'audio/apple.ogg2');
+  await next.install();
+  assert.ok(stores.has(legacy));
+  await next.activate();
+  assert.ok(!stores.has(legacy));
+  next.server.clear();
+  assert.equal(await next.get('audio/cow.ogg'), 'audio/cow.ogg2');
+  assert.equal(await next.get('audio/apple.ogg'), 'audio/apple.ogg2');
 });
 
 test('repair restores evicted entries without replacing still usable files on a failed retry', async () => {

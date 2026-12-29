@@ -1,6 +1,6 @@
 /** Fixed-question coverage, not a prediction of how much a child will learn. */
 import assert from 'node:assert/strict';
-import { LEVELS, WORDS } from '../src/content.ts';
+import { LEGACY_LEVELS, LEVELS, WORDS } from '../src/content.ts';
 import type { Word } from '../src/content.ts';
 import { beginChoice, freshProgress, localDay, markSeen, recordFirstChoice, recordLessonWord } from '../src/progress.ts';
 import { QuestionDeck, selectDailyWords, selectLessonWords, selectReviewWords } from '../src/questions.ts';
@@ -10,7 +10,6 @@ function stream(state: number) {
 }
 
 const byId = new Map(WORDS.map(w => [w.id, w]));
-const lessons = LEVELS.map(level => level.wordIds.map(id => byId.get(id)!));
 
 function simulate(seed: number, accuracy: number, daily: boolean, campaign: boolean) {
   const progress = freshProgress();
@@ -33,7 +32,8 @@ function simulate(seed: number, accuracy: number, daily: boolean, campaign: bool
       now += 10_000;
     }
   }
-  for (const [i, lesson] of lessons.entries()) {
+  const levels = campaign ? LEVELS : LEGACY_LEVELS;
+  for (const [i, level] of levels.entries()) {
     now = new Date(2026, 0, i + 1, 12).getTime();
     const errors = WORDS.filter(w => progress.stats[w.id]?.needsReview);
     outstanding += errors.length;
@@ -46,16 +46,17 @@ function simulate(seed: number, accuracy: number, daily: boolean, campaign: bool
       }
       submit(batch, 5, true);
     }
-    const targets = campaign ? selectLessonWords(LEVELS[i], WORDS, progress, now) : lesson;
+    const targets = campaign ? selectLessonWords(level, WORDS, progress, now) : level.wordIds.map(id => byId.get(id)!);
     for (const word of targets) markSeen(progress, word.id);
     if (campaign) {
-      assert.equal(new Set(targets).size, 10);
-      submit(targets, targets.length, false, i + 1);
+      assert.equal(targets.length, 10);
+      assert.equal(new Set(targets.map(w => w.id)).size, 10);
+      submit(targets, targets.length, false, level.id);
       assert.equal(progress.completed.length, i + 1);
       assert.equal(progress.pendingLesson, undefined);
     } else {
       // Keep the earlier 24-question workload for the original review comparisons.
-      submit(lesson, 24);
+      submit(targets, 24);
     }
     revisited += errors.filter(w => dates.get(w.id)!.has(localDay(now))).length;
   }

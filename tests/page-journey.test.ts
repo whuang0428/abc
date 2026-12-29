@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHarness, flush } from './helpers/game-harness.ts';
 import { freshProgress, loadProgress, recordFirstChoice, recordLessonWord } from '../src/progress.ts';
-import { LEVELS, WORDS } from '../src/content.ts';
+import { LEGACY_LEVELS, LEVELS, WORDS } from '../src/content.ts';
 
 // Full page-controller integration through its click listener. The DOM/audio
 // ports remain controlled stubs: this is not a real tablet or listening test.
@@ -100,7 +100,11 @@ for (const levelId of [1, 2, 3]) {
     assert.ok(state.spawned < level.totalZombies, 'Completing the lesson never waits for every enemy');
     assert.equal(encountered.size, 10);
     assert.ok(level.wordIds.every(id => encountered.has(id)));
-    if (levelId <= 2) assert.deepEqual(encountered, new Set(WORDS.slice(0, 10).map(w => w.id)));
+    if (levelId === 1) assert.deepEqual(encountered, new Set(WORDS.slice(0, 10).map(w => w.id)));
+    else {
+      assert.equal([...encountered].filter(id => initial.seen.includes(id)).length, 5);
+      if (levelId === 2) assert.deepEqual(level.wordIds, ['apple', 'banana', 'pear', 'grape', 'peach']);
+    }
     assert.ok(state.ammoSpent > 0, 'A correct answer powers an actual attack');
     assert.ok(Math.abs(h.api.state().progress.seconds - state.elapsed) < 1e-7);
     assert.deepEqual(h.api.state().progress.completed, LEVELS.slice(0, levelId).map(item => item.id));
@@ -128,7 +132,7 @@ for (const levelId of [1, 2, 3]) {
 test('review words include earlier mistakes and stay fixed after an interruption', async () => {
   const p = freshProgress();
   p.completed = [1, 2];
-  p.seen = WORDS.slice(0, 10).map(w => w.id);
+  p.seen = WORDS.slice(0, 15).map(w => w.id);
   recordFirstChoice(p, 'panda', false);
   const h = createHarness(undefined, p);
   await h.startBattle(3);
@@ -162,10 +166,11 @@ test('review words include earlier mistakes and stay fixed after an interruption
 
 for (const correct of [true, false]) {
   test(`a single remaining word resumes without combat and survives a reload during ${correct ? 'correct' : 'wrong'} feedback`, async () => {
-    const level = LEVELS[23];
+    const level = LEGACY_LEVELS[23];
     const ids = new Set(WORDS.map(w => w.id));
     const initial = freshProgress();
-    initial.completed = LEVELS.slice(0, 23).map(l => l.id);
+    delete initial.mixedLessons;
+    initial.completed = LEGACY_LEVELS.slice(0, 23).map(l => l.id);
     initial.seen = [...ids];
     for (const id of level.wordIds.slice(0, 4)) {
       recordFirstChoice(initial, id, true);

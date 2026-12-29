@@ -24,6 +24,18 @@ test('24 gardens in slow mode teach all 120 words and preserve learning, stars, 
   for (const level of LEVELS) {
     assert.deepEqual(progress.completed, LEVELS.filter(item => item.id < level.id).map(item => item.id));
     const taught = selectLessonWords(level, WORDS, progress);
+    const targets = taught.map(word => word.id);
+    const newWords = targets.filter(id => !encountered.has(id));
+    assert.equal(targets.length, 10);
+    assert.equal(new Set(targets).size, 10);
+    assert.equal(newWords.length, level.id === 1 ? 10 : level.id === 24 ? 0 : 5, `New words in garden ${level.id}`);
+    assert.deepEqual(new Set(newWords), new Set(level.wordIds));
+    if (level.id === 1) assert.ok(taught.every(w => w.theme === 'animals'));
+    if (level.id === 2) {
+      assert.deepEqual(targets.slice(0, 5), ['apple', 'banana', 'pear', 'grape', 'peach']);
+      assert.ok(taught.slice(5).every(w => w.theme === 'animals' && encountered.has(w.id)));
+    }
+    if (level.id === 24) assert.equal(new Set(taught.map(w => w.theme)).size, 10, 'Final review spans ten themes');
     taught.forEach(word => markSeen(progress, word.id));
     progress.tutorialDone = true;
     progress.sfx = level.id % 2 === 0;
@@ -52,7 +64,7 @@ test('24 gardens in slow mode teach all 120 words and preserve learning, stars, 
         levelWords.add(question.word.id);
         totalAnswers++;
         recordFirstChoice(progress, question.word.id, correct, totalAnswers * 1000);
-        recordLessonWord(progress, level.id, question.word.id, taught.map(w => w.id));
+        recordLessonWord(progress, level.id, question.word.id, targets);
         if (correct) {
           levelCorrect++;
           totalCorrect++;
@@ -71,8 +83,8 @@ test('24 gardens in slow mode teach all 120 words and preserve learning, stars, 
       onStep: (_battle, seconds) => { progress.seconds += seconds; },
     });
     assert.equal(result.outcome, 'won', `Garden ${level.id} is completable with active gardening and spaced answers`);
-    assert.ok(level.wordIds.every(id => levelWords.has(id)), `Garden ${level.id} covers its five core words`);
-    assert.equal(levelWords.size, 10);
+    assert.deepEqual(levelWords, new Set(targets), `Garden ${level.id} covers each selected word`);
+    if (level.id === 23) assert.deepEqual(encountered, ids, 'All 120 words have been answered before the final review');
     assert.equal(result.answers, 10);
     assert.equal(result.correct, 9, 'A wrong answer on the last word still completes the lesson');
     assert.equal(progress.pendingLesson, undefined);

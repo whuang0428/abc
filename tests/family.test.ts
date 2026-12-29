@@ -2,10 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BACKUP_LIMIT, exportBackup, previewBackup, profileStorage } from '../src/family.ts';
 import {
-  beginChoice, completeLevel, freshProgress, LEGACY_STORAGE_KEY, loadProgress,
+  beginChoice, completeLevel, freshProgress, LEGACY_STORAGE_KEY, levelsFor, loadProgress, markSeen,
   recordFirstChoice, recordLessonWord, saveProgress, STORAGE_KEY,
 } from '../src/progress.ts';
-import { LESSON_SIZE, WORDS } from '../src/content.ts';
+import { LEGACY_LEVELS, LEVELS, LESSON_SIZE, WORDS } from '../src/content.ts';
+import { selectLessonWords } from '../src/questions.ts';
 
 const ids = new Set(WORDS.map(w => w.id));
 function device() {
@@ -187,5 +188,62 @@ test('a denied read or failed write leaves active progress and the saved file un
     assert.deepEqual(loaded, original);
     assert.equal(base.rows.get(STORAGE_KEY), raw);
     assert.equal(target.snapshot, raw);
+  }
+});
+
+
+test('a ten-animal first lesson in an old backup goes straight to fruit and pins that order on reload', () => {
+  const p = freshProgress();
+  delete p.mixedLessons;
+  for (const id of LEVELS[0].wordIds) recordFirstChoice(p, id, id !== 'panda');
+  completeLevel(p, 1);
+  const backup = exportBackup(p, 1);
+  const port = profileStorage(device(), 2);
+  loadProgress(port, ids);
+  const preview = previewBackup(backup, ids, port)!;
+  assert.equal(exportBackup(preview.progress, 1), backup);
+  assert.ok(preview.commit());
+  const restored = loadProgress(port, ids).progress;
+  assert.equal(levelsFor(restored), LEVELS);
+  const targets = selectLessonWords(levelsFor(restored)[1], WORDS, restored).map(w => w.id);
+  assert.deepEqual(targets.slice(0, 5), ['apple', 'banana', 'pear', 'grape', 'peach']);
+  assert.ok(targets.slice(5).includes('panda'));
+  targets.forEach(id => markSeen(restored, id));
+  for (const id of targets) {
+    recordFirstChoice(restored, id, true);
+    recordLessonWord(restored, 2, id, targets);
+    assert.ok(saveProgress(port, restored));
+    const loaded = loadProgress(port, ids);
+    assert.equal(loaded.status, 'ok');
+    assert.deepEqual(loaded.progress, restored);
+    assert.equal(levelsFor(loaded.progress), LEVELS);
+  }
+  assert.deepEqual(restored.completed, [1, 2]);
+  assert.equal(levelsFor(restored)[2].wordIds[0], 'mango');
+});
+
+test('older five- and ten-word animal lessons resume unchanged and never skip the first five fruits', () => {
+  for (const size of [5, 10]) {
+    const p = freshProgress();
+    delete p.mixedLessons;
+    for (const id of LEVELS[0].wordIds.slice(0, size)) recordFirstChoice(p, id, true);
+    completeLevel(p, 1);
+    const targets = LEGACY_LEVELS[1].wordIds.concat(size === 10 ? LEGACY_LEVELS[0].wordIds : []);
+    targets.forEach(id => markSeen(p, id));
+    recordFirstChoice(p, 'cow', false);
+    p.pendingLesson = { level: 2, words: ['cow'], ...(size === 10 ? { targets } : {}) };
+    const port = profileStorage(device(), 1);
+    loadProgress(port, ids);
+    assert.ok(previewBackup(exportBackup(p, 1), ids, port)!.commit());
+    const restored = loadProgress(port, ids).progress;
+    assert.deepEqual(restored, p);
+    assert.equal(levelsFor(restored), LEGACY_LEVELS);
+    for (const id of targets.slice(1)) {
+      recordFirstChoice(restored, id, true);
+      recordLessonWord(restored, 2, id, targets);
+    }
+    assert.deepEqual(restored.completed, [1, 2]);
+    assert.equal(restored.stats.cow.needsReview, true);
+    assert.deepEqual(levelsFor(restored)[2].wordIds, LEVELS[1].wordIds);
   }
 });

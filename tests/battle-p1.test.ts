@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Battle } from '../src/battle.ts';
 import { LEVELS, WORDS, adventure } from '../src/content.ts';
 import { freshProgress, markSeen, recordFirstChoice } from '../src/progress.ts';
-import { QuestionDeck } from '../src/questions.ts';
+import { QuestionDeck, selectLessonWords } from '../src/questions.ts';
 import { simulatePlay } from '../scripts/simulate.ts';
 
 test('optional runs preserve the campaign and limit changes to eligible lessons', () => {
@@ -16,29 +16,30 @@ test('optional runs preserve the campaign and limit changes to eligible lessons'
   assert.deepEqual(LEVELS, campaign);
 });
 
-test('short versions of all 19 late lessons keep the five target words and initial arrival sequence', () => {
+test('all 19 short runs keep the ten lesson targets and initial arrival sequence', () => {
   const progress = freshProgress();
   for (const level of LEVELS) {
-    level.wordIds.forEach(id => markSeen(progress, id));
+    const words = selectLessonWords(level, WORDS, progress);
+    words.forEach(word => markSeen(progress, word.id));
     if (level.id < 6) continue;
     const config = adventure(level, 'short');
-    const words = WORDS.filter(word => config.wordIds.includes(word.id));
     const deck = new QuestionDeck(words, WORDS, progress, () => .35);
     const full = new Battle({ ...level, seed: level.id });
     const short = new Battle({ ...config, seed: level.id });
     assert.deepEqual(short.state.spawnSchedule, full.state.spawnSchedule.slice(0, 8));
-    const firstFive: string[] = [];
+    const opening: string[] = [];
     const game = simulatePlay({
       ...config, seed: level.id, formation: 'flag', wallUnlocked: true, accuracy: .85, responseSeconds: 6,
       onAnswer(correct, id) {
         const question = deck.next();
         assert.equal(question.id, id);
-        if (firstFive.length < 5) firstFive.push(question.word.id);
+        if (opening.length < 10) opening.push(question.word.id);
         recordFirstChoice(progress, question.word.id, correct);
       },
     });
     assert.equal(game.outcome, 'won');
-    assert.deepEqual(new Set(firstFive), new Set(level.wordIds));
+    assert.equal(new Set(opening).size, 10);
+    assert.deepEqual(new Set(opening), new Set(words.map(word => word.id)));
   }
 });
 

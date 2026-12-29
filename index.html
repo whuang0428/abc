@@ -11,7 +11,7 @@
   <body>
     <div id="app"></div>
     <template id="offline-note">
-      <div class="offline-note">动物花园 · 仅第 1、2 关 <button class="nav-button" data-action="all">联网后查看全部</button></div>
+      <div class="offline-note">离线花园 · 仅第 1、2 关 <button class="nav-button" data-action="all">联网后查看全部</button></div>
     </template>
     <template id="parent-notes">
       <p>每词连续两次间隔正确获得练习星。以后答错保留星星，重新列入复习。练习星不表示已经掌握。</p>
@@ -40,11 +40,11 @@
           <div id="preview" role="status"></div>
         </section>
         <section>
-          <h2>离线花园 · 动物</h2>
-          <p>联网准备第 1、2 关的 10 个词、发音和战斗画面。完成后可断网重开本页，两个档案都能玩。网站数据被清除后需重新准备。</p>
+          <h2>离线花园 · 前两关</h2>
+          <p>联网下载 10 个动物词和 5 个水果词的图片、发音及战斗画面。完成后可断网重开本页，两个档案都能玩。清除网站数据后需重新准备。</p>
           <div class="family-actions">
             <button class="button" data-action="install">准备、更新或修复</button>
-            <button class="button" data-action="animals">只玩动物</button>
+            <button class="button" data-action="animals">进入离线花园</button>
           </div>
           <p role="status" id="pack">{{status}}</p>
         </section>

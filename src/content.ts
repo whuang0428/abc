@@ -53,16 +53,26 @@ export const PRESSURE_LEVELS: Pick<Level, 'rows' | 'totalZombies' | 'spawnInterv
   { rows: 5, totalZombies: 14, spawnInterval: 15 },
 ];
 
-/** The campaign combines each five-word unit with a second set for practice. */
 export const LESSON_SIZE = 10;
 
-export const LEVELS: Level[] = LEVEL_TITLES.map((title, index) => ({
+/** Keep the original five-word units for saves that have already started the old second lesson. */
+export const LEGACY_LEVELS: Level[] = LEVEL_TITLES.map((title, index) => ({
   id: index + 1,
   title,
   theme: WORDS[index * 5].theme,
   wordIds: WORDS.slice(index * 5, index * 5 + 5).map(word => word.id),
   ...PRESSURE_LEVELS[Math.min(index, PRESSURE_LEVELS.length - 1)],
 }));
+
+// Retain the difficulty at each position while moving the vocabulary forward one unit.
+export const LEVELS: Level[] = LEGACY_LEVELS.map((level, index) => {
+  if (!index) return { ...level, wordIds: WORDS.slice(0, LESSON_SIZE).map(w => w.id) };
+  const unit = LEGACY_LEVELS[index + 1];
+  return unit ? { ...level, title: unit.title, theme: unit.theme, wordIds: unit.wordIds }
+    : { ...level, title: '综合复习', wordIds: [] };
+});
+
+export const OFFLINE_WORDS = WORDS.filter(w => LEVELS[0].wordIds.includes(w.id) || LEVELS[1].wordIds.includes(w.id));
 
 /** Optional runs share the lesson and never change the campaign's level data. */
 export function adventure(level: Level, mode: 'full' | 'short' | 'special'): Level & { firstRow?: number } {

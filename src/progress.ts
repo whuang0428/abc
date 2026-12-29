@@ -1,4 +1,4 @@
-import { LESSON_SIZE, LEVELS, WORDS } from './content.ts';
+import { LEGACY_LEVELS, LESSON_SIZE, LEVELS, WORDS } from './content.ts';
 import type { Level, Word } from './content.ts';
 
 export const STORAGE_KEY = 'word-garden:progress:v2';
@@ -44,6 +44,7 @@ export interface WordStat {
 export interface Progress {
   version: 2;
   completed: number[];
+  mixedLessons?: true;
   /** Older five-word lessons have no snapshot and retain their original targets. */
   pendingLesson?: { level: number; words: string[]; targets?: string[] };
   seen: string[];
@@ -59,7 +60,7 @@ export interface Progress {
 }
 
 export function freshProgress(): Progress {
-  return { version: 2, completed: [], seen: [], stats: {}, seconds: 0, tutorialDone: false, sfx: true, recentAnswered: [] };
+  return { version: 2, mixedLessons: true, completed: [], seen: [], stats: {}, seconds: 0, tutorialDone: false, sfx: true, recentAnswered: [] };
 }
 
 function nonNegative(value: unknown): value is number {
@@ -157,22 +158,39 @@ export function eligibleReviewWords(all: Word[], progress: Progress): Word[] {
   return seen.filter(w => (counts.get(w.theme) ?? 0) >= 3);
 }
 
+// The old second lesson taught animals. Once it has started, moving the
+// remaining units forward would skip a group of five, so keep that route.
+export function levelsFor(p: Progress): Level[] {
+  if (p.mixedLessons || !p.completed.length ||
+    (p.completed.length === 1 && !p.pendingLesson && LEVELS[0].wordIds.every(id => p.stats[id]?.attempts)) ||
+    (p.completed.length === LEVELS.length && p.seen.length === WORDS.length)) return LEVELS;
+  return LEGACY_LEVELS;
+}
+
+export function lessonTargets(pending: NonNullable<Progress['pendingLesson']>): string[] {
+  return pending.targets ?? LEGACY_LEVELS[pending.level - 1].wordIds;
+}
+
 function validTargets(progress: Progress, lesson: Level, targets: string[]): boolean {
   if (!Array.isArray(targets) || targets.length !== LESSON_SIZE || new Set(targets).size !== LESSON_SIZE ||
     !lesson.wordIds.every(id => targets.includes(id))) return false;
   const eligible = eligibleReviewWords(WORDS, progress);
-  return targets.every(id => eligible.some(w => w.id === id && (lesson.id > 2 || w.theme === 'animals')));
+  const words = eligible.filter(w => targets.includes(w.id));
+  if (words.length !== LESSON_SIZE) return false;
+  if (!lesson.wordIds.length) return new Set(words.map(w => w.theme)).size === LESSON_SIZE;
+  return lesson.id > 2 || words.every(w => w.theme === 'animals' || lesson.wordIds.includes(w.id));
 }
 
 export function validProgress(value: unknown, ids: Set<string>): value is Progress {
   if (!validBase(value, ids, 2)) return false;
   const p = value as Progress;
+  if (p.mixedLessons !== undefined && p.mixedLessons !== true) return false;
   const pending = p.pendingLesson;
   if (pending !== undefined) {
-    const lesson = LEVELS[p.completed.length];
+    const lesson = levelsFor(p)[p.completed.length];
     if (!pending || !lesson || pending.level !== lesson.id ||
       (pending.targets !== undefined && !validTargets(p, lesson, pending.targets))) return false;
-    const targets = pending.targets ?? lesson.wordIds;
+    const targets = lessonTargets(pending);
     if (!Array.isArray(pending.words) || !pending.words.length || pending.words.length >= targets.length ||
       new Set(pending.words).size !== pending.words.length ||
       !pending.words.every(id => targets.includes(id) && p.stats[id]?.attempts > 0)) return false;
@@ -437,7 +455,12 @@ export function completeLevel(progress: Progress, id: number): void {
 
 /** Called after a submitted answer in the current campaign lesson or its makeup. */
 export function recordLessonWord(progress: Progress, level: number, id: string, targets?: string[]): void {
-  const lesson = LEVELS[progress.completed.length];
+  // An older player may answer the last unpractised animal in this very
+  // submission. In that case the already chosen animal lesson still wins.
+  const oldSecond = level === 2 && !progress.mixedLessons && Array.isArray(targets) &&
+    targets.every(word => LEVELS[0].wordIds.includes(word));
+  const levels = oldSecond ? LEGACY_LEVELS : levelsFor(progress);
+  const lesson = levels[progress.completed.length];
   if (!lesson || lesson.id !== level || !progress.stats[id]?.attempts) return;
   let pending = progress.pendingLesson;
   if (!pending) {
@@ -445,8 +468,9 @@ export function recordLessonWord(progress: Progress, level: number, id: string, 
     pending = { level, words: [] };
     if (targets) pending.targets = [...targets];
   }
-  const required = pending.targets ?? lesson.wordIds;
+  const required = lessonTargets(pending);
   if (pending.level !== level || !required.includes(id) || pending.words.includes(id)) return;
+  if (levels === LEVELS && pending.targets) progress.mixedLessons = true;
   pending.words.push(id);
   if (pending.words.length === required.length) completeLevel(progress, level);
   else progress.pendingLesson = pending;

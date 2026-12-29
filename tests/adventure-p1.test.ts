@@ -89,7 +89,9 @@ test('extra practice on an earlier lesson preserves the current campaign words',
   const p = profile(6);
   const id = LEVELS[6].wordIds[0];
   recordFirstChoice(p, id, false);
-  recordLessonWord(p, 7, id);
+  const targets = [...LEVELS[6].wordIds, ...p.seen.slice(0, 5)];
+  p.seen.push(...LEVELS[6].wordIds.slice(1));
+  recordLessonWord(p, 7, id, targets);
   const h = createHarness(undefined, p, 25);
   await h.prepareBattle(6);
   h.document.click('route', 'short'); h.document.click('begin');
@@ -100,7 +102,7 @@ test('extra practice on an earlier lesson preserves the current campaign words',
   assert.match(h.document.app.innerHTML, /本组练到 10 \/ 10/);
   assert.equal(h.document.actions.has('practice-level'), false);
   assert.deepEqual(reload(h).progress.completed, p.completed);
-  assert.deepEqual(reload(h).progress.pendingLesson, { level: 7, words: [id] });
+  assert.deepEqual(reload(h).progress.pendingLesson, { level: 7, words: [id], targets });
   h.document.click('level', '6'); await lesson(h);
   assert.equal(h.api.state().battle!.state.totalZombies, 14);
 });
@@ -166,6 +168,7 @@ test('completed reviews light a chapter only once, partial and zero-answer runs 
 
 test('old completed save can replay the ending, hear mistakes and skip without extra awards', async () => {
   const initial = profile(24);
+  delete initial.mixedLessons;
   recordFirstChoice(initial, 'cat', false);
   const h = createHarness(undefined, initial);
   for (let n = 0; n < 2; n++) {
@@ -179,8 +182,10 @@ test('old completed save can replay the ending, hear mistakes and skip without e
     assert.equal(reload(h).progress.leaves, undefined);
     assert.equal(reload(h).progress.stats.cat.attempts, 1);
   }
-  h.document.click('recap'); h.document.click('level', '24');
-  assert.equal(h.api.state().view, 'learn');
+  h.document.click('recap'); h.document.click('level', '24'); await flush();
+  assert.equal(h.api.state().view, 'battle');
+  assert.match(h.document.app.innerHTML, /综合复习/);
+  assert.ok(h.api.state().deck!.targetWords.some(w => w.id === 'cat'));
 });
 
 test('invalid P1 extensions remain intact instead of being overwritten', () => {

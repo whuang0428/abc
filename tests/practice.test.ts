@@ -15,7 +15,7 @@ test('opening a late garden and returning home both reset the previous page scro
   initial.completed = LEVELS.map(level => level.id);
   const h = createHarness(undefined, initial);
   h.window.scrollY = 1120;
-  h.document.click('level', '24');
+  h.document.click('level', '23');
   assert.equal(h.api.state().view, 'learn');
   assert.equal(h.window.scrollY, 0);
   h.window.scrollY = 50;
