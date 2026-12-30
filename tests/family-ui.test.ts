@@ -248,7 +248,9 @@ function focusProfile(errors: string[]) {
 
 function checkFocusSave(h: Harness, initial: ReturnType<typeof focusProfile>, answered: Set<string>) {
   assert.equal(h.api.state().view, 'parent');
-  assert.ok(h.document.app.innerHTML.includes(`已练 ${11 + answered.size}/120 词`));
+  const covered = new Set([...initial.finale!.words, ...initial.pendingLesson!.words]);
+  const extra = new Set([...answered].filter(id => !covered.has(id)));
+  assert.ok(h.document.app.innerHTML.includes(`已练 ${covered.size + extra.size}/120 词`));
   assert.match(h.document.app.innerHTML, /已完成 1\/15 场/);
   const { progress, status } = loadProgress(h.localStorage, new Set(WORDS.map(w => w.id)));
   assert.equal(status, 'ok');
@@ -256,14 +258,13 @@ function checkFocusSave(h: Harness, initial: ReturnType<typeof focusProfile>, an
   assert.deepEqual(progress.pendingLesson, initial.pendingLesson);
   assert.deepEqual(progress.lastFinale, initial.lastFinale);
   assert.equal(progress.finale?.rounds, 1);
-  assert.deepEqual(new Set(progress.focusWords), answered);
+  assert.deepEqual(new Set(progress.focusWords), extra);
   return progress;
 }
 
 for (const { group, errors } of [
   { group: 'cat', errors: ['cat', 'red'] },
   { group: 'missing', errors: ['cat'] },
-  { group: 'errors', errors: ['cat'] },
   { group: 'errors', errors: ['cat', 'red', 'fish'] },
 ]) test(`parent practice for ${group} preserves the unfinished finale (repeated misses on ${errors.join(', ')})`, async () => {
   const initial = focusProfile(errors);
@@ -299,6 +300,110 @@ for (const { group, errors } of [
     assert.equal(saved.stats[id].attempts, initial.stats[id].attempts + Number(answered.has(id)), id);
     assert.equal(saved.stats[id].firstCorrect, initial.stats[id].firstCorrect + Number(answered.has(id)), id);
   }
+});
+
+async function answerFocus(h: Harness, correct = true) {
+  h.api.audio.finish(); await flush();
+  const { word, options } = h.api.state().question!;
+  assert.equal(new Set(options.map(w => w.id)).size, 3);
+  assert.ok(!h.api.state().progress.recentAnswered.includes(word.id));
+  h.document.click('answer', correct ? word.id : options.find(w => w.id !== word.id)!.id);
+  h.api.audio.finish(); await flush();
+  if (correct) h.document.click('practice-next');
+  else { h.frames(31); h.document.click('mistake-continue'); }
+  return word.id;
+}
+
+test('the last error gets two spaced chances in one group without replacing the pending lesson', async () => {
+  const initial = focusProfile(['cat']);
+  const h = createHarness(undefined, initial);
+  h.document.click('parent');
+  h.document.click('focus', 'errors');
+  const asked: string[] = [];
+  for (let i = 1; i <= 6; i++) {
+    assert.equal(h.document.querySelector('#practice-count')!.textContent, `第 ${i} / 6 题`);
+    asked.push(await answerFocus(h));
+    assert.equal(h.api.state().progress.stats.cat.reviewStreak, Math.floor(i / 3));
+  }
+  assert.equal(h.api.state().view, 'result');
+  assert.equal(asked[2], 'cat');
+  assert.equal(asked[5], 'cat');
+  assert.equal(new Set(asked).size, 3);
+  assert.match(h.document.app.innerHTML, /6 \/ 6/);
+  assert.equal(h.document.querySelectorAll('.word-chip').length, 3);
+  h.document.click('parent');
+  const saved = checkFocusSave(h, initial, new Set(asked));
+  for (const id of new Set(asked)) {
+    assert.equal(saved.stats[id].attempts, initial.stats[id].attempts + 2);
+    assert.equal(saved.stats[id].firstCorrect, initial.stats[id].firstCorrect + 2);
+  }
+  assert.equal(saved.stats.cat.needsReview, false);
+  assert.match(h.document.app.innerHTML, /反复答错 · 0 词/);
+  assert.match(h.document.app.innerHTML, /class="history-word" data-id="cat".*错 2 次/);
+});
+
+test('selecting one error in a longer list credits the one intervening word already answered', async () => {
+  const p = freshProgress();
+  for (const id of ['fish', 'fish', 'cat', 'cat', 'dog']) recordFirstChoice(p, id, id === 'dog');
+  p.focusWords = ['cat'];
+  const h = createHarness(undefined, p);
+  h.document.click('parent');
+  assert.match(h.document.app.innerHTML, /反复答错 · 2 词/);
+  h.document.click('focus', 'cat');
+  assert.equal(h.document.querySelector('#practice-count')!.textContent, '第 1 / 5 题');
+  const asked = [];
+  for (let i = 0; i < 5; i++) asked.push(await answerFocus(h));
+  assert.deepEqual(asked, ['fish', 'cat', 'dog', 'fish', 'cat']);
+  assert.equal(h.api.state().view, 'result');
+  assert.equal(h.api.state().progress.stats.cat.needsReview, false);
+  assert.equal(h.api.state().progress.stats.fish.needsReview, false);
+});
+
+test('a missed target ends the finite group and replay recalculates spacing from actual answers', async () => {
+  const p = freshProgress();
+  for (const id of ['cat', 'cat', 'dog', 'fish']) recordFirstChoice(p, id, id !== 'cat');
+  const h = createHarness(undefined, p);
+  network(h, false);
+  h.document.click('parent');
+  h.document.click('focus', 'errors');
+  assert.equal(h.document.querySelector('#practice-count')!.textContent, '第 1 / 4 题');
+  assert.equal(await answerFocus(h, false), 'cat');
+  assert.deepEqual(new Set([await answerFocus(h), await answerFocus(h)]), new Set(['dog', 'fish']));
+  assert.equal(await answerFocus(h), 'cat');
+  assert.equal(h.api.state().view, 'result');
+  assert.equal(h.api.state().progress.stats.cat.reviewStreak, 1);
+  h.document.click('repeat-focus');
+  assert.equal(h.document.querySelector('#practice-count')!.textContent, '第 1 / 3 题');
+  await answerFocus(h);
+  h.document.click('parent');
+  const saved = loadProgress(h.localStorage, new Set(WORDS.map(w => w.id))).progress;
+  assert.equal(saved.stats.cat.attempts, 4);
+  const next = createHarness(undefined, saved);
+  next.document.click('parent');
+  next.document.click('focus', 'errors');
+  assert.equal(next.document.querySelector('#practice-count')!.textContent, '第 1 / 2 题');
+  await answerFocus(next);
+  assert.equal(await answerFocus(next), 'cat');
+  assert.equal(next.api.state().view, 'result');
+  assert.equal(next.api.state().progress.stats.cat.needsReview, false);
+  assert.deepEqual(new Set(next.api.state().progress.focusWords), new Set(['cat', 'dog', 'fish']));
+});
+
+test('replaying after disconnect returns to the parent list when the other known words are unavailable', async () => {
+  const p = freshProgress();
+  for (const id of ['apple', 'apple', 'mango', 'lemon']) recordFirstChoice(p, id, id !== 'apple');
+  const h = createHarness(undefined, p);
+  h.document.click('parent');
+  h.document.click('focus', 'errors');
+  for (let i = 0; i < 4; i++) await answerFocus(h, i !== 3);
+  assert.equal(h.api.state().view, 'result');
+  network(h, false);
+  h.document.click('repeat-focus');
+  assert.equal(h.api.state().view, 'parent');
+  assert.match(h.document.app.innerHTML, /反复答错 · 0 词/);
+  assert.match(h.document.app.innerHTML, /class="history-word" data-id="apple".*错 3 次/);
+  network(h, true);
+  assert.match(h.document.app.innerHTML, /反复答错 · 1 词/);
 });
 
 test('offline focus practice and history both stay inside the pack without losing other mistakes', () => {

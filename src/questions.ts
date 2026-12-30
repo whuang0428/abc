@@ -119,6 +119,13 @@ export function focusLists(all: Word[], p: Progress) {
   return { missing, errors, mistakeHistory };
 }
 
+/** For a single target next() fills any outstanding gap, then cycles through
+ * three distinct words. Plan enough chances for two successes, even on replay. */
+export function spacedReviewLength(word: Word, { recentAnswered, stats }: Progress): number {
+  const gap = recentAnswered.at(-1) === word.id ? 2 : Number(recentAnswered.includes(word.id));
+  return gap + (stats[word.id].reviewStreak ? 1 : 4);
+}
+
 export function selectErrorWords(all: Word[], progress: Progress): Word[] {
   return eligibleReviewWords(all, progress).filter(w => progress.stats[w.id]?.needsReview)
     .sort((a, b) => progress.stats[a.id].lastPracticed - progress.stats[b.id].lastPracticed).slice(0, 3);

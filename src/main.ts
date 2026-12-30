@@ -13,7 +13,7 @@ import type { Battle } from './battle.ts';
 import { AudioBus } from './audio.ts';
 import type { BattleRenderer } from './renderer.ts';
 import { BATTLE_ART, gardenFile, preloadImages } from './assets.ts';
-import { QuestionDeck, selectLessonWords, selectReviewWords, eligibleReviewWords, selectDailyWords, selectErrorWords, focusLists, mistakes } from './questions.ts';
+import { QuestionDeck, selectLessonWords, selectReviewWords, eligibleReviewWords, selectDailyWords, selectErrorWords, focusLists, mistakes, spacedReviewLength } from './questions.ts';
 import type { Question } from './questions.ts';
 import { freshProgress, currentCycle, levelsFor, carriedReviews, lessonTargets, loadProgress, saveProgress, markSeen, recordFirstChoice, recordLessonWord, growthStage, studySummary, trendSummary, beginChoice, markExposure, firstChoiceSummary } from './progress.ts';
 import type { Progress, PracticeMode } from './progress.ts';
@@ -88,8 +88,9 @@ function syncPause(): void {
   if (battleSuspended) stopLoop();
   drawBattle();
 }
-function newSession() {
-  return { supplement: false, focus: false, unlocked: false, first: 0, questions: 0, words: new Set<string>(), stars: new Set<string>() };
+type FocusGroup = { words: Word[]; spaced: boolean };
+function newSession(focus?: FocusGroup) {
+  return { supplement: false, focus, unlocked: false, first: 0, questions: 0, total: 0, words: new Set<string>(), stars: new Set<string>() };
 }
 let session = newSession();
 let defense: typeof import('./defense.ts');
@@ -509,20 +510,22 @@ function missedGroup(): Word[] {
   return [...missed, ...rest].slice(0, Math.max(3, missed.length));
 }
 
-function startPractice(mode: typeof practiceMode = 'mixed', group: 'daily' | 'missed' | 'errors' | 'lesson' | Word[] = 'daily'): void {
-  const focus = Array.isArray(group);
-  const words = focus ? group : mode === 'phrase' ? PHRASES : group === 'errors' ? selectErrorWords(available(), progress)
+function startPractice(mode: typeof practiceMode = 'mixed', group: 'daily' | 'missed' | 'errors' | 'lesson' | FocusGroup = 'daily'): void {
+  const focus = typeof group === 'object' ? group : undefined;
+  const words = focus ? focus.words : mode === 'phrase' ? PHRASES : group === 'errors' ? selectErrorWords(available(), progress)
     : group === 'lesson' ? currentWords : group === 'missed' ? missedGroup() : selectDailyWords(available(), progress);
   if (outsidePack(words)) return;
+  // Going offline on the results page can remove a target's distractors.
+  if (focus && offline && words.some(w => !eligibleReviewWords(OFFLINE_WORDS, progress).includes(w))) return parent();
   if (!focus && group !== 'lesson' && words.length < 3) { toast('先在同一主题认识三个词吧'); return; }
   leave(); view = 'practice';
   practiceMode = mode;
   currentWords = words;
   deck = mode === 'phrase' ? new PhraseDeck() : new QuestionDeck(words, available(), progress);
   if (group === 'missed' && deck instanceof QuestionDeck) deck.prioritizeMissed(session.words);
-  session = newSession();
+  session = newSession(focus);
   session.supplement = group === 'lesson';
-  session.focus = focus;
+  session.total = focus?.spaced ? spacedReviewLength(words[0], progress) : words.length;
   app.innerHTML = `<div class="site-wrap">${template('practice-page', {
     seed: image('seed'), title: focus ? '专项练习' : session.supplement ? '补练本关单词' : mode === 'listen' ? '听音选图' : mode === 'read' ? '看词选图' : mode === 'phrase' ? '野餐短语' : '轻松练',
     exit: focus ? 'parent' : 'home', back: focus ? '返回家长小站' : '返回花园',
@@ -532,7 +535,7 @@ function startPractice(mode: typeof practiceMode = 'mixed', group: 'daily' | 'mi
 
 function advancePractice(): void {
   if (view !== 'practice' || !deck || battleSuspended || audioPlaying || document.hidden || question && !question.answered) return;
-  if (session.questions === currentWords.length) {
+  if (session.questions === session.total) {
     if (session.supplement) return finish();
     leave(); view = 'result';
     if (practiceMode === 'phrase') {
@@ -554,13 +557,14 @@ function advancePractice(): void {
     watchCards();
     return;
   }
-  question = (session.supplement || session.focus) && deck instanceof QuestionDeck ? deck.nextMissing() : deck.next();
+  const once = session.supplement || session.focus && !session.focus.spaced;
+  question = once && deck instanceof QuestionDeck ? deck.nextMissing() : deck.next();
   showLabels = cardsReady = promptPlayed = false;
   if (practiceMode !== 'phrase' && practiceMode !== 'mixed') {
     choice = beginChoice(progress, question.word.id, practiceMode);
     persist();
   }
-  document.querySelector('#practice-count')!.textContent = `第 ${session.questions + 1} / ${currentWords.length} 题`;
+  document.querySelector('#practice-count')!.textContent = `第 ${session.questions + 1} / ${session.total} 题`;
   void playQuestion(question);
 }
 
@@ -594,7 +598,7 @@ function renderQuestion(): void {
     <div class="question-content"><div class="question-instruction"><span role="status">${prompt}</span><small>${q.answered ? q.word.chinese : '听单词 · 音标小帮手'}</small></div>
     <div class="answer-options">${q.options.map(w => `<button class="answer-option ${q.answered && w.id === q.selectedId && !q.correct ? 'wrong' : ''} ${q.answered && w.id === q.word.id ? 'right' : ''}" data-action="answer" data-id="${w.id}" ${q.answered || !questionReady ? 'disabled' : ''}><b lang="en">${w.english}</b><span class="ipa">${w.ipa}</span>${q.answered && w.id === q.word.id ? '<i>✓</i>' : ''}</button>`).join('')}</div></div>`;
   if (practice) document.querySelector('#practice-footer')!.innerHTML = q.correct ?
-    `<button class="button primary" data-action="practice-next" ${audioPlaying ? 'disabled' : ''}>${session.questions === currentWords.length ? '看看收获' : '下一题'}</button>`
+    `<button class="button primary" data-action="practice-next" ${audioPlaying ? 'disabled' : ''}>${session.questions === session.total ? '看看收获' : '下一题'}</button>`
     : '这里没有来客，想多久都可以。';
 }
 
@@ -633,7 +637,7 @@ async function playQuestion(q: Question, help = false): Promise<void> {
     if (token !== currentToken || question !== q) return;
     if (!q.answered) battle?.finishPrompt();
     audioPlaying = false; questionReady = !q.answered && !battleSuspended;
-    if (session.supplement && q.correct && session.questions === currentWords.length) return advancePractice();
+    if (session.supplement && q.correct && session.questions === session.total) return advancePractice();
     renderQuestion();
   } catch { if (token === currentToken && question === q) audioFailure(); }
 }
@@ -873,11 +877,11 @@ function focusPanel(words: Word[], group: 'missing' | 'errors'): string {
   const errors = group === 'errors';
   return template('focus-list', {
     label: errors ? '反复答错' : '本期未复习', count: words.length,
-    tip: errors ? '累计首次选错至少 2 次，且仍需复习。' : '上次练习时间越早，排得越靠前。',
+    tip: template(group + '-tip', {}),
     start: words.length ? `<button class="button" data-action="focus" data-id="${group}">${words.length > 5 ? '练前 5 个词' : '练这组'}</button>` : '',
     items: words.map(w => template('focus-word', {
-      id: w.id, english: w.english, chinese: w.chinese,
-      hint: errors ? `错 ${mistakes(progress, w)} 次 · 连对 ${progress.stats[w.id].reviewStreak}/2 · ` : '',
+      group, id: w.id, english: w.english, chinese: w.chinese,
+      hint: errors ? template('error-hint', { count: mistakes(progress, w), streak: progress.stats[w.id].reviewStreak }) : '',
     })).join('') || '<p>暂无符合条件的词</p>',
   });
 }
@@ -1028,12 +1032,13 @@ app.addEventListener('click', event => {
     void audio.say(PHRASES.find(w => w.id === id)!).catch(() => toast('声音加载失败，请再点一次'));
   }
   else if (action === 'focus' && view === 'parent') {
-    const lists = focusLists(available(), progress);
-    const words = id === 'missing' || id === 'errors' ? lists[id].slice(0, 5)
-      : [...lists.missing, ...lists.errors].filter(w => w.id === id).slice(0, 1);
-    if (words.length) startPractice('mixed', words);
+    const group = button.dataset.group ?? id;
+    if (group !== 'missing' && group !== 'errors') return;
+    const list = focusLists(available(), progress)[group];
+    const words = id === group ? list.slice(0, 5) : list.filter(w => w.id === id);
+    if (words.length) startPractice('mixed', { words, spaced: group === 'errors' && words.length === 1 });
   }
-  else if (action === 'repeat-focus' && view === 'result' && session.focus) startPractice('mixed', currentWords);
+  else if (action === 'repeat-focus' && view === 'result' && session.focus) startPractice('mixed', session.focus);
   else if (action === 'practice') startPractice();
   else if ((action === 'listen' || action === 'read') && view === 'home') startPractice(action);
   else if (action === 'errors' && view === 'result') startPractice('mixed', 'errors');
