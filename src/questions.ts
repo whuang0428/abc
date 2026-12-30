@@ -112,10 +112,11 @@ export function focusLists(all: Word[], p: Progress) {
   const { covered } = currentCycle(p);
   const oldest = byPracticeAge(p);
   const missing = eligible.filter(w => !covered.has(w.id)).sort(oldest);
-  const errors = eligible.filter(w => mistakes(p, w) >= 2).sort((a, b) =>
-    Number(p.stats[b.id].needsReview) - Number(p.stats[a.id].needsReview) ||
+  // History also covers words that no longer need review or lack distractors.
+  const mistakeHistory = all.filter(w => mistakes(p, w) > 0).sort((a, b) =>
     mistakes(p, b) - mistakes(p, a) || oldest(a, b));
-  return { missing, errors };
+  const errors = mistakeHistory.filter(w => p.stats[w.id].needsReview && mistakes(p, w) >= 2 && eligible.includes(w));
+  return { missing, errors, mistakeHistory };
 }
 
 export function selectErrorWords(all: Word[], progress: Progress): Word[] {

@@ -5,7 +5,7 @@ import {
   loadProgress, saveProgress, validProgress, STORAGE_KEY, LEGACY_STORAGE_KEY,
   growthStage, studySummary, localDay, levelsFor, currentCycle,
 } from '../src/progress.ts';
-import { QuestionDeck, focusLists, eligibleReviewWords, selectLessonWords, selectReviewWords } from '../src/questions.ts';
+import { QuestionDeck, focusLists, mistakes, eligibleReviewWords, selectLessonWords, selectReviewWords } from '../src/questions.ts';
 import { WORDS, LEVELS, LEGACY_LEVELS, LESSON_SIZE, THEMES } from '../src/content.ts';
 import { existsSync, readFileSync } from 'node:fs';
 
@@ -358,21 +358,56 @@ test('invalid animal snapshots cannot acquire credit or replace an old second le
   assert.equal(validProgress({ ...p, pendingLesson: { ...original, targets: [...LEVELS[1].wordIds, ...LEGACY_LEVELS[1].wordIds] } }, ids), false);
 });
 
-test('focus lists include only playable words, oldest first, and count first-choice errors across days', () => {
+test('focus practice requires playable words while history counts all first-choice errors across days', () => {
   const p = freshProgress();
   const today = Date.now();
   const yesterday = today - 86_400_000;
   for (const id of ['dog', 'cat', 'apple', 'fish']) recordFirstChoice(p, id, false, yesterday);
   for (const id of ['cat', 'apple', 'dog', 'dog']) recordFirstChoice(p, id, false, today);
   p.focusWords = ['dog'];
-  const { missing, errors } = focusLists(WORDS, p);
+  const { missing, errors, mistakeHistory } = focusLists(WORDS, p);
   assert.deepEqual(missing.map(w => w.id), ['fish', 'cat']);
   assert.deepEqual(errors.map(w => w.id), ['dog', 'cat']);
+  // Apple lacks distractors, fish has only one miss. Both still have a history.
+  assert.deepEqual(mistakeHistory.map(w => [w.id, mistakes(p, w)]), [['dog', 3], ['cat', 2], ['apple', 2], ['fish', 1]]);
   assert.deepEqual(currentCycle(p, true).covered, new Set(['dog']));
   assert.ok(validProgress(p, ids));
   for (const focusWords of ['cat', null, ['egg'], ['cat', 'cat'], ['unknown']]) {
     assert.equal(validProgress({ ...p, focusWords }, ids), false);
   }
+});
+
+test('only two spaced successes clear repeated errors, and a new miss immediately puts the word back', () => {
+  const p = freshProgress();
+  const answer = (id: string, correct = true) => recordFirstChoice(p, id, correct);
+  const active = () => focusLists(WORDS, p).errors.map(w => w.id);
+  answer('cat', false); answer('cat', false);
+  answer('cat'); answer('dog'); answer('dog'); answer('cat');
+  assert.equal(p.stats.cat.reviewStreak, 0);
+  answer('dog'); answer('fish'); answer('cat');
+  answer('cat');
+  assert.equal(p.stats.cat.reviewStreak, 1);
+  assert.deepEqual(active(), ['cat']);
+  answer('dog'); answer('fish'); answer('cat');
+  assert.deepEqual(active(), []);
+  assert.deepEqual(focusLists(WORDS, p).mistakeHistory.map(w => [w.id, mistakes(p, w)]), [['cat', 2]]);
+  assert.equal(p.stats.cat.firstCorrect, 5);
+  answer('cat', false);
+  assert.equal(p.stats.cat.reviewStreak, 0);
+  assert.equal(p.stats.cat.starEarned, true);
+  assert.deepEqual(active(), ['cat']);
+  assert.equal(mistakes(p, WORDS[0]), 3);
+});
+
+test('a migrated review flag decides which historical mistakes still need practice', () => {
+  const legacy = legacyProgress();
+  legacy.seen.push('fish');
+  legacy.stats.dog.firstCorrect = 2;
+  const { progress, status } = loadProgress(memoryStorage([[LEGACY_STORAGE_KEY, JSON.stringify(legacy)]]), ids);
+  assert.equal(status, 'ok');
+  const { errors, mistakeHistory } = focusLists(WORDS, progress);
+  assert.deepEqual(errors.map(w => w.id), ['cat']);
+  assert.deepEqual(mistakeHistory.map(w => [w.id, mistakes(progress, w)]), [['cat', 3], ['dog', 2]]);
 });
 
 test('focused words count once without replacing any of the 120 scheduled reviews or leaking into a new cycle', () => {

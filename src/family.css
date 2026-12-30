@@ -48,6 +48,10 @@
 .focus-word:focus-visible { outline-offset: -3px; }
 .focus-word:hover { background: #fff4bf; }
 .focus-word span { margin-left: auto; color: #305637; font-size: 14px; }
+.focus-panel summary { cursor: pointer; font-weight: 700; padding: 12px 14px; background: #edf2e2; border-radius: 9px; }
+.focus-panel ul { margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 265px), 1fr)); column-gap: 20px; }
+.history-word { display: flex; flex-wrap: wrap; gap: 8px; padding: 9px 12px; border-bottom: 1px solid var(--border); }
+.history-word span { margin-left: auto; color: #814211; }
 .trend-grid .bar { height: 9px; border-radius: 9px; margin-block: 5px; background: #cedabe; overflow: hidden; }
 .trend-grid i { display: block; height: 100%; background: #647f6a; }
 .trend-grid .bar:last-child i { background: #22603b; }

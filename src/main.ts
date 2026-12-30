@@ -143,6 +143,8 @@ function expose(ids: string[]): void {
   if (markExposure(progress, ids)) persist();
 }
 
+const studyCards = '.table-word, .dictionary-card, .word-chip, .phrase-chip, .focus-word, .history-word';
+
 // Re-check on return and exit: a card can stay visible across midnight
 // without moving far enough to trigger another intersection callback.
 function exposeVisible(): void {
@@ -153,11 +155,11 @@ function exposeVisible(): void {
   }
   if (view !== 'collection' && view !== 'parent' && view !== 'result') return;
   const visible: string[] = [];
-  for (const card of document.querySelectorAll<HTMLElement>('.table-word, .dictionary-card, .word-chip, .phrase-chip, .focus-word')) {
-    if (!card.dataset.id) continue;
+  for (const card of document.querySelectorAll<HTMLElement>(studyCards)) {
+    if (!card.dataset.id || card.closest('details:not([open])')) continue;
     const rect = card.getBoundingClientRect?.();
-    // The two scrollable lists can clip rows that are inside the viewport.
-    if (card.dataset.action === 'focus') {
+    // Scrollable lists can clip rows that are inside the viewport.
+    if (card.dataset.action === 'focus' || card.classList.contains('history-word')) {
       const list = card.parentElement?.getBoundingClientRect();
       if (!list || !rect || rect.bottom <= list.top || rect.top >= list.bottom) continue;
     }
@@ -169,7 +171,7 @@ function exposeVisible(): void {
 // A long dictionary may contain many words the child never scrolled to.
 function watchCards(): void {
   if (typeof IntersectionObserver === 'undefined') return exposeVisible();
-  const cards = document.querySelectorAll<HTMLElement>('.table-word, .dictionary-card, .word-chip, .phrase-chip, .focus-word');
+  const cards = document.querySelectorAll<HTMLElement>(studyCards);
   const page = token;
   exposureObserver = new IntersectionObserver(entries => {
     if (token === page && !document.hidden) expose(entries.filter(e => e.isIntersecting).map(e => (e.target as HTMLElement).dataset.id!));
@@ -871,10 +873,11 @@ function focusPanel(words: Word[], group: 'missing' | 'errors'): string {
   const errors = group === 'errors';
   return template('focus-list', {
     label: errors ? '反复答错' : '本期未复习', count: words.length,
-    tip: errors ? '累计首次选错至少 2 次，优先练仍需复习的词。' : '上次练习时间越早，排得越靠前。',
+    tip: errors ? '累计首次选错至少 2 次，且仍需复习。' : '上次练习时间越早，排得越靠前。',
     start: words.length ? `<button class="button" data-action="focus" data-id="${group}">${words.length > 5 ? '练前 5 个词' : '练这组'}</button>` : '',
     items: words.map(w => template('focus-word', {
-      id: w.id, english: w.english, chinese: w.chinese, hint: errors ? `错 ${mistakes(progress, w)} 次 · ` : '',
+      id: w.id, english: w.english, chinese: w.chinese,
+      hint: errors ? `错 ${mistakes(progress, w)} 次 · 连对 ${progress.stats[w.id].reviewStreak}/2 · ` : '',
     })).join('') || '<p>暂无符合条件的词</p>',
   });
 }
@@ -890,7 +893,7 @@ function parent(): void {
   const ratio = (s: typeof scores.listen) => s.attempts ? `${s.correct} / ${s.attempts}` : '—';
   const ready = eligibleReviewWords(available(), progress).length >= 3;
   const trends = trendSummary(progress);
-  const { missing, errors } = focusLists(available(), progress);
+  const { missing, errors, mistakeHistory } = focusLists(available(), progress);
   const chart = (pair: typeof trends.read) => pair ? pair.map((item, i) => template('trend-row', {
     period: i ? '近 14 天' : '前 14 天', days: item.days, score: ratio(item), percent: 100 * item.correct / item.attempts,
   })).join('') : '<p>样本不足</p>';
@@ -898,6 +901,10 @@ function parent(): void {
   app.innerHTML = `<div class="site-wrap">${header(true)}<main class="parent-main">
     ${template('parent-summary', {
       missing: focusPanel(missing, 'missing'), errors: focusPanel(errors, 'errors'),
+      historyCount: mistakeHistory.length,
+      history: mistakeHistory.map(w => template('history-word', {
+        id: w.id, english: w.english, chinese: w.chinese, count: mistakes(progress, w),
+      })).join(''),
       slot, cycle: cycleMeter(), words: today.todayWords, due: today.due,
       today: today.todayAttempts ? `今天答对 ${today.todayCorrect} / ${today.todayAttempts} 题` : '今天还没有作答',
       delayed: today.delayedAttempts ? `${today.delayedCorrect} / ${today.delayedAttempts}` : '—',

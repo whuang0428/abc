@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHarness, flush } from './helpers/game-harness.ts';
 import { beginChoice, freshProgress, loadProgress, recordFirstChoice, recordLessonWord, STORAGE_KEY } from '../src/progress.ts';
-import { exportBackup, profileStorage } from '../src/family.ts';
+import { exportBackup, previewBackup, profileStorage } from '../src/family.ts';
 import { WORDS } from '../src/content.ts';
 
 type Harness = ReturnType<typeof createHarness>;
@@ -264,7 +264,7 @@ for (const { group, errors } of [
   { group: 'cat', errors: ['cat', 'red'] },
   { group: 'missing', errors: ['cat'] },
   { group: 'errors', errors: ['cat'] },
-  { group: 'errors', errors: ['cat', 'red'] },
+  { group: 'errors', errors: ['cat', 'red', 'fish'] },
 ]) test(`parent practice for ${group} preserves the unfinished finale (repeated misses on ${errors.join(', ')})`, async () => {
   const initial = focusProfile(errors);
   assert.equal(initial.finale?.rounds, 1);
@@ -272,7 +272,8 @@ for (const { group, errors } of [
   const h = createHarness(undefined, initial);
   h.document.click('parent');
   h.document.click('focus', group);
-  const count = group === 'missing' ? 5 : group === 'errors' ? errors.length : 1;
+  const expected = group === 'errors' ? errors.filter(id => id !== 'red') : [group];
+  const count = group === 'missing' ? 5 : expected.length;
   const answered = new Set<string>();
   for (let i = 0; i < count; i++) {
     assert.equal(h.api.state().view, 'practice');
@@ -291,13 +292,57 @@ for (const { group, errors } of [
   if (group === 'missing') {
     const covered = new Set([...initial.finale!.words, ...initial.pendingLesson!.words]);
     for (const id of answered) assert.ok(!covered.has(id));
-  } else assert.deepEqual(answered, new Set(group === 'errors' ? errors : [group]));
+  } else assert.deepEqual(answered, new Set(expected));
   h.document.click('parent');
   const saved = checkFocusSave(h, initial, answered);
   for (const { id } of WORDS) {
     assert.equal(saved.stats[id].attempts, initial.stats[id].attempts + Number(answered.has(id)), id);
     assert.equal(saved.stats[id].firstCorrect, initial.stats[id].firstCorrect + Number(answered.has(id)), id);
   }
+});
+
+test('offline focus practice and history both stay inside the pack without losing other mistakes', () => {
+  const h = createHarness(undefined, focusProfile(['cat', 'red', 'mango']));
+  const history = () => h.document.querySelectorAll('.history-word').map(row => row.dataset.id).sort();
+  network(h, false);
+  h.document.click('parent');
+  assert.deepEqual(history(), ['cat', 'dog']);
+  assert.match(h.document.app.innerHTML, /反复答错 · 1 词/);
+  network(h, true);
+  h.document.click('parent');
+  assert.deepEqual(history(), ['cat', 'dog', 'mango', 'red']);
+  assert.match(h.document.app.innerHTML, /反复答错 · 2 词/);
+});
+
+test('clearing the last repeated error keeps its history, backup and unfinished lesson intact', async () => {
+  const initial = focusProfile(['cat']);
+  for (const id of ['dog', 'fish', 'cat', 'dog', 'fish']) recordFirstChoice(initial, id, true);
+  assert.equal(initial.stats.cat.reviewStreak, 1);
+  const h = createHarness(undefined, initial);
+  h.document.click('parent');
+  assert.match(h.document.app.innerHTML, /连对 1\/2/);
+  h.document.click('focus', 'errors');
+  h.api.audio.finish(); await flush();
+  h.document.click('answer', 'cat');
+  h.api.audio.finish(); await flush();
+  h.document.click('practice-next');
+  h.document.click('parent');
+  const saved = checkFocusSave(h, initial, new Set(['cat']));
+  assert.equal(saved.stats.cat.needsReview, false);
+
+  const target = profileStorage(h.localStorage, 2);
+  const ids = new Set(WORDS.map(w => w.id));
+  loadProgress(target, ids);
+  assert.ok(previewBackup(exportBackup(saved, 1), ids, target)?.commit());
+  const restored = loadProgress(target, ids).progress;
+  assert.deepEqual(restored, saved);
+  const next = createHarness(undefined, restored);
+  next.document.click('parent');
+  assert.doesNotMatch(next.document.app.innerHTML, /data-action="focus" data-id="(errors|cat)"/);
+  assert.match(next.document.app.innerHTML, /反复答错 · 0 词/);
+  assert.match(next.document.app.innerHTML, /历史错题 · 2 词/);
+  assert.match(next.document.app.innerHTML, /class="history-word" data-id="cat".*错 2 次/);
+  assert.match(next.document.app.innerHTML, /class="history-word" data-id="dog".*错 1 次/);
 });
 
 test('leaving parent practice counts a wrong answer but not the next prompt or the selected distractor', async () => {

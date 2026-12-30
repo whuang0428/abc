@@ -149,6 +149,9 @@
     <template id="focus-word">
       <button class="focus-word" data-action="focus" data-id="{{id}}"><b lang="en">{{english}}</b>{{chinese}}<span>{{hint}}练习 ›</span></button>
     </template>
+    <template id="history-word">
+      <li class="history-word" data-id="{{id}}"><b lang="en">{{english}}</b>{{chinese}}<span>错 {{count}} 次</span></li>
+    </template>
     <template id="parent-summary">
       <div class="section-heading"><div><span class="eyebrow">本机档案 {{slot}}</span><h1>家长小站</h1>
         <p>先看今天练过哪些词，再看隔天第一次还能认出多少。</p></div>
@@ -165,6 +168,12 @@
       <section class="focus-panel"><h2>专项练习</h2>
         <p>上下滑动清单查看全部单词。点一个词单独练，或一次练最多 5 个词。答过就计入本期已练词数，不增加场次。<br>每个主题见过 3 个词后，这些词就能加入练习。离线时只显示已下载的词。</p>
         <div class="trend-grid">{{missing}}{{errors}}</div>
+        <p>连对 2 次就会移出「反复答错」，再错一次就会回来。每次答这个词前，要先答过另外两个不同的词。间隔不够时，答对照常计分，连对次数不变。</p>
+        <details>
+          <summary>历史错题 · {{historyCount}} 词</summary>
+          <p>按累计首次选错次数排列，包含已移出的词和只错过一次的词。</p>
+          <ul class="focus-items">{{history}}</ul>
+        </details>
       </section>
       <h2>隔天首次 · 选图练习</h2><p>只看今天第一次作答。先翻词卡、重听或求助会单列，横线表示暂无样本。</p>
       <div class="parent-stats">
