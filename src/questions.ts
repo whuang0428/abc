@@ -119,13 +119,6 @@ export function focusLists(all: Word[], p: Progress) {
   return { missing, errors, mistakeHistory };
 }
 
-/** For a single target next() fills any outstanding gap, then cycles through
- * three distinct words. Plan enough chances for two successes, even on replay. */
-export function spacedReviewLength(word: Word, { recentAnswered, stats }: Progress): number {
-  const gap = recentAnswered.at(-1) === word.id ? 2 : Number(recentAnswered.includes(word.id));
-  return gap + (stats[word.id].reviewStreak ? 1 : 4);
-}
-
 export function selectErrorWords(all: Word[], progress: Progress): Word[] {
   return eligibleReviewWords(all, progress).filter(w => progress.stats[w.id]?.needsReview)
     .sort((a, b) => progress.stats[a.id].lastPracticed - progress.stats[b.id].lastPracticed).slice(0, 3);
@@ -180,6 +173,27 @@ export class QuestionDeck {
   /** Keep the shuffled order within each group. Spacing still wins in next(). */
   prioritizeMissed(answered: ReadonlySet<string>): void {
     this.coverage.sort((a, b) => Number(answered.has(a.id)) - Number(answered.has(b.id)));
+  }
+
+  /** Plan one finite error group before the first prompt. Only real answers
+   * update progress. A miss never extends this group. */
+  planErrors(): number {
+    const { stats, recentAnswered } = this.progress;
+    const pending = this.coverage.filter(w => !stats[w.id].reviewStreak).concat(this.coverage);
+    const fillers = this.targetWords.filter(w => !this.coverage.includes(w));
+    const recent = [...recentAnswered];
+    const ready = (w: Word) => !recent.includes(w.id);
+    this.coverage = [];
+    while (pending.length) {
+      const index = pending.findIndex(ready);
+      // At least three distinct words are available. Each filler frees a
+      // blocked target within two steps, even with only three known words.
+      const word = index >= 0 ? pending.splice(index, 1)[0] : fillers.find(ready) ?? this.current.find(ready)!;
+      this.coverage.push(word);
+      recent.push(word.id);
+      if (recent.length > 2) recent.shift();
+    }
+    return this.coverage.length;
   }
 
   private chooseCurrent(): Word | undefined {

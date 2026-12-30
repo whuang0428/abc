@@ -377,6 +377,42 @@ test('focus practice requires playable words while history counts all first-choi
   }
 });
 
+test('every error group is bounded and can clear regardless of recent order and partial streaks', () => {
+  for (let size = 1; size <= 5; size++) {
+    const targets = WORDS.slice(0, size);
+    for (const pool of [WORDS.slice(0, Math.max(3, size)), WORDS.slice(0, size + 2)]) {
+      const recent = [[], ...pool.flatMap(a => [[a.id], ...pool.filter(b => b !== a).map(b => [a.id, b.id])])];
+      for (let mask = 0; mask < 2 ** size; mask++) {
+        const base = freshProgress();
+        for (const w of pool) recordFirstChoice(base, w.id, true);
+        targets.forEach((w, i) => {
+          recordFirstChoice(base, w.id, false);
+          recordFirstChoice(base, w.id, false);
+          base.stats[w.id].reviewStreak = (mask >> i) & 1;
+        });
+        for (const order of recent) {
+          const p = structuredClone(base);
+          p.recentAnswered = [...order];
+          const deck = new QuestionDeck(targets, pool, p, () => 0.5);
+          const total = deck.planErrors();
+          assert.deepEqual(p.stats, base.stats);
+          assert.deepEqual(p.recentAnswered, order);
+          assert.ok(total >= size && total <= 2 * Math.max(3, size));
+          for (let i = 0; i < total; i++) {
+            const { word } = deck.nextMissing();
+            assert.ok(!p.recentAnswered.includes(word.id));
+            recordFirstChoice(p, word.id, true);
+          }
+          for (const word of targets) {
+            assert.equal(p.stats[word.id].needsReview, false);
+            assert.equal(mistakes(p, word), 2);
+          }
+        }
+      }
+    }
+  }
+});
+
 test('only two spaced successes clear repeated errors, and a new miss immediately puts the word back', () => {
   const p = freshProgress();
   const answer = (id: string, correct = true) => recordFirstChoice(p, id, correct);

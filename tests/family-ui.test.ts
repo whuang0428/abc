@@ -262,19 +262,14 @@ function checkFocusSave(h: Harness, initial: ReturnType<typeof focusProfile>, an
   return progress;
 }
 
-for (const { group, errors } of [
-  { group: 'cat', errors: ['cat', 'red'] },
-  { group: 'missing', errors: ['cat'] },
-  { group: 'errors', errors: ['cat', 'red', 'fish'] },
-]) test(`parent practice for ${group} preserves the unfinished finale (repeated misses on ${errors.join(', ')})`, async () => {
-  const initial = focusProfile(errors);
+for (const group of ['cat', 'missing']) test(`unreviewed practice for ${group} preserves the unfinished finale`, async () => {
+  const initial = focusProfile(['cat', 'red']);
   assert.equal(initial.finale?.rounds, 1);
   assert.deepEqual(initial.pendingLesson?.words, ['apple']);
   const h = createHarness(undefined, initial);
   h.document.click('parent');
   h.document.click('focus', group);
-  const expected = group === 'errors' ? errors.filter(id => id !== 'red') : [group];
-  const count = group === 'missing' ? 5 : expected.length;
+  const count = group === 'missing' ? 5 : 1;
   const answered = new Set<string>();
   for (let i = 0; i < count; i++) {
     assert.equal(h.api.state().view, 'practice');
@@ -293,7 +288,7 @@ for (const { group, errors } of [
   if (group === 'missing') {
     const covered = new Set([...initial.finale!.words, ...initial.pendingLesson!.words]);
     for (const id of answered) assert.ok(!covered.has(id));
-  } else assert.deepEqual(answered, new Set(expected));
+  } else assert.deepEqual(answered, new Set([group]));
   h.document.click('parent');
   const saved = checkFocusSave(h, initial, answered);
   for (const { id } of WORDS) {
@@ -330,6 +325,8 @@ test('the last error gets two spaced chances in one group without replacing the 
   assert.equal(asked[5], 'cat');
   assert.equal(new Set(asked).size, 3);
   assert.match(h.document.app.innerHTML, /6 \/ 6/);
+  assert.match(h.document.app.innerHTML, /本组错词已全部移出/);
+  assert.doesNotMatch(h.document.app.innerHTML, /repeat-focus/);
   assert.equal(h.document.querySelectorAll('.word-chip').length, 3);
   h.document.click('parent');
   const saved = checkFocusSave(h, initial, new Set(asked));
@@ -340,6 +337,79 @@ test('the last error gets two spaced chances in one group without replacing the 
   assert.equal(saved.stats.cat.needsReview, false);
   assert.match(h.document.app.innerHTML, /反复答错 · 0 词/);
   assert.match(h.document.app.innerHTML, /class="history-word" data-id="cat".*错 2 次/);
+});
+
+test('two recent errors can both clear in a single offline group of six', async () => {
+  const p = freshProgress();
+  for (const id of ['fish', 'cat', 'cat', 'dog', 'dog']) recordFirstChoice(p, id, id === 'fish');
+  const h = createHarness(undefined, p);
+  network(h, false);
+  h.document.click('parent');
+  h.document.click('focus', 'errors');
+  const asked = [];
+  for (let i = 1; i <= 6; i++) {
+    assert.equal(h.document.querySelector('#practice-count')!.textContent, `第 ${i} / 6 题`);
+    asked.push(await answerFocus(h));
+  }
+  assert.deepEqual(asked, ['fish', 'cat', 'dog', 'fish', 'cat', 'dog']);
+  assert.equal(h.api.state().view, 'result');
+  assert.doesNotMatch(h.document.app.innerHTML, /repeat-focus/);
+  h.document.click('parent');
+  assert.match(h.document.app.innerHTML, /反复答错 · 0 词/);
+  assert.match(h.document.app.innerHTML, /历史错题 · 2 词/);
+  assert.equal(h.document.querySelectorAll('.history-word').length, 2);
+});
+
+test('a mixed group retries only outstanding targets and preserves the unfinished finale', async () => {
+  const initial = focusProfile(['cat', 'red', 'fish']);
+  const h = createHarness(undefined, initial);
+  h.document.click('parent');
+  h.document.click('focus', 'errors');
+  const asked = [];
+  // cat has one success, fish still needs two. Miss the last fish.
+  while (h.api.state().view === 'practice') {
+    assert.ok(asked.length < 6);
+    const id = h.api.state().question!.word.id;
+    asked.push(await answerFocus(h, id !== 'fish' || !asked.includes('fish')));
+  }
+  assert.equal(asked.filter(id => id === 'cat').length, 1);
+  assert.equal(asked.filter(id => id === 'fish').length, 2);
+  assert.match(h.document.app.innerHTML, /本组还需练习 1 个词/);
+  assert.equal(h.api.state().progress.stats.cat.needsReview, false);
+  h.document.click('repeat-focus');
+  assert.equal(h.document.querySelector('#practice-count')!.textContent, '第 1 / 6 题');
+  for (let i = 0; i < 6; i++) asked.push(await answerFocus(h));
+  assert.doesNotMatch(h.document.app.innerHTML, /repeat-focus/);
+  h.document.click('parent');
+  const saved = checkFocusSave(h, initial, new Set(asked));
+  assert.equal(saved.stats.fish.needsReview, false);
+  assert.equal(saved.stats.fish.attempts - saved.stats.fish.firstCorrect, 3);
+  assert.equal(saved.stats.cat.attempts, initial.stats.cat.attempts + 1);
+});
+
+test('five targets finish even on all misses and never pull a sixth target into replay', async () => {
+  const p = freshProgress();
+  for (const w of WORDS.slice(0, 6)) {
+    recordFirstChoice(p, w.id, false, 1);
+    recordFirstChoice(p, w.id, false, 2);
+  }
+  const h = createHarness(undefined, p);
+  h.document.click('parent');
+  h.document.click('focus', 'errors');
+  for (const correct of [false, true]) {
+    const asked = [];
+    for (let i = 1; i <= 10; i++) {
+      assert.equal(h.document.querySelector('#practice-count')!.textContent, `第 ${i} / 10 题`);
+      asked.push(await answerFocus(h, correct));
+    }
+    assert.deepEqual(new Set(asked), new Set(WORDS.slice(0, 5).map(w => w.id)));
+    assert.equal(h.api.state().view, 'result');
+    if (!correct) h.document.click('repeat-focus');
+  }
+  assert.doesNotMatch(h.document.app.innerHTML, /repeat-focus/);
+  h.document.click('parent');
+  assert.match(h.document.app.innerHTML, /反复答错 · 1 词/);
+  assert.match(h.document.app.innerHTML, /历史错题 · 6 词/);
 });
 
 test('selecting one error in a longer list credits the one intervening word already answered', async () => {
@@ -387,6 +457,25 @@ test('a missed target ends the finite group and replay recalculates spacing from
   assert.equal(next.api.state().view, 'result');
   assert.equal(next.api.state().progress.stats.cat.needsReview, false);
   assert.deepEqual(new Set(next.api.state().progress.focusWords), new Set(['cat', 'dog', 'fish']));
+});
+
+test('disconnect during an error group keeps submitted answers and discards unavailable prompts', async () => {
+  const p = freshProgress();
+  for (const id of ['cat', 'cat', 'dog', 'fish', 'red', 'blue', 'green']) recordFirstChoice(p, id, id !== 'cat');
+  recordFirstChoice(p, 'red', false);
+  recordFirstChoice(p, 'dog', true);
+  const h = createHarness(undefined, p);
+  h.document.click('parent');
+  h.document.click('focus', 'errors');
+  assert.equal(await answerFocus(h), 'cat');
+  assert.equal(h.api.state().question!.word.id, 'red');
+  network(h, false);
+  assert.equal(h.api.state().view, 'parent');
+  assert.equal(h.api.state().progress.stats.cat.reviewStreak, 1);
+  assert.equal(h.api.state().progress.stats.red.attempts, p.stats.red.attempts);
+  h.document.click('focus', 'errors');
+  for (let i = 0; i < 3; i++) assert.ok(['cat', 'dog', 'fish'].includes(await answerFocus(h)));
+  assert.equal(h.api.state().progress.stats.cat.needsReview, false);
 });
 
 test('replaying after disconnect returns to the parent list when the other known words are unavailable', async () => {

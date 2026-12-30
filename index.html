@@ -56,6 +56,7 @@
     <template id="offline-note">
       <div class="offline-note">离线花园 · 仅第 1、2 关 <button class="nav-button" data-action="all">联网后查看全部</button></div>
     </template>
+    <template id="progress-head"><thead><tr><th>单词</th><th>作答题次</th><th>首次选对</th><th>练习星 / 旧版提示</th><th>最近情况</th></tr></thead></template>
     <template id="parent-notes">
       <p>每词连续两次间隔正确获得练习星。以后答错保留星星，重新列入复习。练习星不表示已经掌握。</p>
       <p>种子代表见过，发芽代表答过，长叶代表获得练习星。有 1 天或至少 2 天隔天首答正确，分别显示开花或结果。保留到过的最高阶段。</p>
@@ -130,11 +131,19 @@
         <div><strong>{{stars}}</strong><span>新获得的练习星</span></div>{{rescues}}
       </div><div class="practiced-words">{{words}}</div>
     </template>
+    <template id="report-word">
+      <button data-action="word-audio" data-id="{{id}}" class="word-chip">{{image}}<span>{{english}}<small class="ipa">{{ipa}}</small></span>{{status}}</button>
+    </template>
+    <template id="repeat-focus"><button class="button" data-action="repeat-focus">再练这组</button></template>
     <template id="focus-result">
-      <main class="result-main"><div class="result-badge">{{badge}}</div><h1>专项练习完成</h1>{{report}}
+      <main class="result-main"><div class="result-badge">{{badge}}</div><h1>{{title}}</h1>{{report}}
         <div class="result-actions"><button class="button primary" data-action="parent">返回家长小站</button>
-          <button class="button" data-action="repeat-focus">再练这组</button></div>
+          {{repeat}}</div>
       </main>
+    </template>
+    <template id="resource-error">
+      <h2>让我们先找回图片和声音</h2><p>资源暂时没有准备好，花园已经暂停。点下面的按钮重试。</p>
+      <button class="button primary" data-action="resume">重试声音并继续</button><button class="button subtle" data-action="home">返回花园</button>
     </template>
     <template id="mistake-pair">
       <h2>听一听，哪里不一样？</h2><div class="compare-pair">{{target}}{{selected}}</div>
@@ -142,7 +151,7 @@
       <button id="mistake-continue" class="button primary" data-action="mistake-continue" disabled>看一看，听完再继续…</button>
     </template>
     <template id="missing-tip">上次练习时间越早，排得越靠前。</template>
-    <template id="errors-tip">首次选错累计至少 2 次，仍需复习。单练时按需穿插两个不同的已学词，每组最多 6 题。</template>
+    <template id="errors-tip">首次选错累计至少 2 次，仍需复习。自动穿插已学词，每组最多 10 题，重练只补本组未通过的词。</template>
     <template id="error-hint">错 {{count}} 次 · 连对 {{streak}}/2 · </template>
     <template id="focus-list">
       <div role="group" aria-label="{{label}}"><div class="focus-head"><h3>{{label}} · {{count}} 词</h3>{{start}}</div>
@@ -155,6 +164,9 @@
     <template id="history-word">
       <li class="history-word" data-id="{{id}}"><b lang="en">{{english}}</b>{{chinese}}<span>错 {{count}} 次</span></li>
     </template>
+    <template id="review-locked">先在一个主题里认识至少三个词。</template>
+    <template id="review-pair">先听下面常选错的一对，指一指对应的图片，再让孩子自己选。</template>
+    <template id="review-ready">可以先轻松练一组，再请孩子在生活中找一个见过的词。</template>
     <template id="parent-summary">
       <div class="section-heading"><div><span class="eyebrow">本机档案 {{slot}}</span><h1>家长小站</h1>
         <p>先看今天练过哪些词，再看隔天第一次还能认出多少。</p></div>
@@ -190,6 +202,9 @@
         <div class="trend-grid"><div><h3>听音选图</h3>{{listening}}</div><div><h3>看词选图</h3>{{reading}}</div></div>
         <button class="button" data-action="suggest" aria-pressed="{{checked}}">慢速建议</button>
         <p>有足够样本且任一项近 14 天答对不足六成时，开战前会给出提示。普通速度仍为默认，孩子每局都能自己选。</p>
+      </section>
+      <section class="review-section"><div><h2>{{reviewTitle}}</h2><p>{{tip}}</p></div>
+        <div class="review-buttons">{{actions}}</div>
       </section>
     </template>
     <template id="trend-row">
